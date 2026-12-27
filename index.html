@@ -1,0 +1,2433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Clip Queue — Watch Later</title>
+<style>
+:root{--bg:#0b0d12;--surface:#14171f;--border:#2a2f3a;--text:#e8eaed;--muted:#9aa0a6;--free:#34a853;--paid:#f9ab00;--accent:#8ab4f8;--ok:#81c995}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+header{position:sticky;top:0;z-index:10;background:rgba(11,13,18,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:.75rem 1rem}
+h1{margin:0 0 .5rem;font-size:1.25rem}.input-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+#linkInput{flex:1;min-width:200px;padding:.75rem 1rem;font-size:1rem;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text)}
+#linkInput:focus{outline:2px solid var(--accent);border-color:transparent}
+#thanks{font-size:.85rem;color:var(--ok);min-width:140px;opacity:0;transition:opacity .2s}#thanks.show{opacity:1}
+button.btn{padding:.6rem 1rem;border-radius:8px;border:1px solid var(--border);background:#222833;color:var(--text);cursor:pointer;font-size:.85rem}
+button.btn:hover{border-color:var(--accent)}
+main{padding:1rem;max-width:1100px;margin:0 auto}.stats{display:flex;gap:1rem;font-size:.85rem;color:var(--muted);margin-bottom:1rem}
+.queue{display:flex;flex-direction:column;gap:.75rem}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;cursor:pointer}
+.card:hover{border-color:#3a4150}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}
+.title-line{font-weight:600;font-size:1.05rem;flex:1}
+.url{font-size:.8rem;color:var(--muted);word-break:break-all;margin-top:.15rem}
+.status{font-size:.75rem;padding:.2rem .55rem;border-radius:999px;background:#2a3142;white-space:nowrap}
+.status.queued{color:var(--muted)}.status.working{color:var(--accent)}.status.done{color:var(--ok)}
+.result{margin-top:.5rem}.primary{font-weight:600;font-size:1rem}.primary.free{color:var(--free)}.primary.paid{color:var(--paid)}
+.meta{font-size:.8rem;color:var(--muted);margin-top:.35rem;display:flex;flex-wrap:wrap;gap:.6rem}
+.meta span{white-space:nowrap}
+.where{font-size:.85rem;color:var(--text);margin-top:.3rem;line-height:1.4}
+.links{margin-top:.4rem;display:flex;flex-wrap:wrap;gap:.35rem}.links a{font-size:.75rem;padding:.2rem .5rem;background:#222833;color:var(--accent);border-radius:4px;text-decoration:none}
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:100;padding:1rem}
+.modal-backdrop.open{display:flex}
+.modal{background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:680px;width:100%;max-height:85vh;overflow:auto;padding:1.25rem 1.5rem 1.5rem;position:relative}
+.modal-close{position:absolute;top:.6rem;right:.75rem;background:none;border:none;color:var(--muted);font-size:1.4rem;cursor:pointer;line-height:1;padding:.25rem}
+.modal h2{margin:0 0 .75rem;padding-right:1.5rem;font-size:1.25rem}
+.modal .section{margin:.75rem 0}.modal .section strong{display:block;margin-bottom:.25rem}
+footer{text-align:center;padding:1.5rem;font-size:.8rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Clip Queue</h1>
+  <div class="input-row">
+    <input id="linkInput" type="text" placeholder="Paste a clip link and press Enter (clears instantly)…" autofocus>
+    <button class="btn" id="loadNotion">Load real films from Notion</button>
+    <div id="thanks">Thanks for the links</div>
+  </div>
+</header>
+<main>
+  <div class="stats">
+    <span id="countQueued">Queued: 0</span>
+    <span id="countWorking">Working: 0</span>
+    <span id="countDone">Done: 0</span>
+  </div>
+  <div class="queue" id="queue"></div>
+</main>
+<div class="modal-backdrop" id="modalBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="modalClose">×</button>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<footer>
+  Paste as fast as you find links. Real film names, Free/Paid UK links, prices, actors, cinema and Notion rows appear after the clip skill processes them (or use Load from Notion).<br>
+  Views are shown when the source post provides them.
+</footer>
+
+<script>
+const input = document.getElementById('linkInput');
+const thanks = document.getElementById('thanks');
+const queueEl = document.getElementById('queue');
+const modalBackdrop = document.getElementById('modalBackdrop');
+const modalBody = document.getElementById('modalBody');
+const modalClose = document.getElementById('modalClose');
+const loadBtn = document.getElementById('loadNotion');
+
+let jobs = [];
+let thanksTimer = null;
+
+const REAL_FILMS = [
+  {
+    "title": "Trigger Point (2021)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/clips__hub/status/2136767058536730633",
+    "where": "Included with Amazon Prime Video UK. Rent £3.49 / buy from £7.99 on Prime Video or Apple TV.",
+    "primeAccess": "Included with Prime",
+    "rent": "£3.49",
+    "buy": "from £7.99",
+    "watchUrl": "",
+    "primeUrl": "https://www.justwatch.com/uk/movie/trigger-point-2021",
+    "appleUrl": "https://tv.apple.com/gb/movie/trigger-point/umc.cmc.6q0x0x0x0x0x0x0x0x0x0x0x0x0x0",
+    "otherLinks": "JustWatch: https://www.justwatch.com/uk/movie/trigger-point-2021",
+    "notes": "2021 Canadian action-thriller. Barry Pepper as retired special operative Nicolas Shaw living in hiding; pulled back when former boss Elias Kane's (Colm Feore) daughter is kidnapped. Trailer: https://www.youtube.com/watch?v=AiRRoArpkqU. Cast: Barry Pepper, Colm Feore, Eve Harlow, Laura Vandervoort. L...",
+    "notion": "https://app.notion.com/p/443a78d29c8581b3bc92e631063a2a3b",
+    "trailer": "https://www.youtube.com/watch?v=AiRRoArpkqU.",
+    "actors": "Barry Pepper, Colm Feore, Eve Harlow, Laura Vandervoort. Local cinema: not currently showing (2021 film). Nearest cinemas: Cineworld Wood Green (~1.6 ",
+    "cinema": "not currently showing (2021 film). Nearest cinemas: Cineworld Wood Green (~1.6 mi), Cineworld Enfield (~2.7 mi). Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Atlas (2024)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "",
+    "where": "Netflix UK (subscription)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/81012048",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.justwatch.com/uk/movie/atlas-2024",
+    "notes": "Trailer: https://www.youtube.com/watch?v=Jokpt_LJpbw Actors: Jennifer Lopez, Simu Liu, Sterling K. Brown, Mark Strong. Local cinema: not showing. Day-out: none found. Netflix original sci-fi.",
+    "notion": "https://app.notion.com/p/442a78d29c8581028bd8c1b5319701b9",
+    "trailer": "https://www.youtube.com/watch?v=Jokpt_LJpbw",
+    "actors": "Jennifer Lopez, Simu Liu, Sterling K. Brown, Mark Strong. Local cinema: not showing. Day-out: none found. Netflix original sci-fi.",
+    "cinema": "not showing. Day-out: none found. Netflix original sci-fi.",
+    "dayOut": "none found. Netflix original sci-fi.",
+    "views": null
+  },
+  {
+    "title": "68 Whiskey",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Chenzo_01/status/2136378476038877219",
+    "where": "Not available to stream/rent/buy digitally in UK. Complete Series DVD on Amazon.co.uk for £32.87. US: Paramount+. Clip from S1E10 'Close Your Eyes and Jump' (SecCorp contractors vs US Army at FOB gate).",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "£32.87 (DVD)",
+    "watchUrl": "https://www.amazon.co.uk/68-Whiskey-The-Complete-Series/dp/B08P61HCR5",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Amazon.co.uk DVD: https://www.amazon.co.uk/68-Whiskey-The-Complete-Series/dp/B08P61HCR5",
+    "notes": "Actors: Sam Keeley, Gage Golightly, Cristina Rodlo, Jeremy Tardy, Derek Theler (Sasquatch/SecCorp), Lamont Thompson (Col. Austin). Local cinema: not showing (older 2020 title). Day-out: none found. Trailer: not searched.",
+    "notion": "https://app.notion.com/p/441a78d29c85815fb6b2dfd632047db8",
+    "trailer": "",
+    "actors": "Sam Keeley, Gage Golightly, Cristina Rodlo, Jeremy Tardy, Derek Theler (Sasquatch/SecCorp), Lamont Thompson (Col. Austin). Local cinema: not showing (",
+    "cinema": "not showing (older 2020 title). Day-out: none found. Trailer: not searched.",
+    "dayOut": "none found. Trailer: not searched.",
+    "views": null
+  },
+  {
+    "title": "Bluestone 42",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "",
+    "where": "Free on BBC iPlayer. Buy on Amazon Video / Apple TV Store.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.bbc.co.uk/iplayer/episodes/p01g5z3l/bluestone-42",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "BBC iPlayer free; Amazon/Apple buy",
+    "notes": "British comedy-drama about bomb disposal team in Afghanistan. Similar to 68 Whiskey base life/humor. Actors include various. Local cinema: not showing (older). Day-out: none found.",
+    "notion": "https://app.notion.com/p/441a78d29c8581babe0ae37ad53b80d7",
+    "trailer": "",
+    "actors": "",
+    "cinema": "not showing (older). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Our Girl",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "",
+    "where": "Free on BBC iPlayer. Buy on Apple TV Store.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.bbc.co.uk/iplayer/episodes/p0260ych/our-girl",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "BBC iPlayer free",
+    "notes": "British Army female medics in Afghanistan and other deployments. Medical focus like 68 Whiskey. Actors: Lacey Turner etc. Local cinema: not showing. Day-out: none.",
+    "notion": "https://app.notion.com/p/441a78d29c8581df8d29c38b3316b2f8",
+    "trailer": "",
+    "actors": "Lacey Turner etc. Local cinema: not showing. Day-out: none.",
+    "cinema": "not showing. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Outside the Wire (2021)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ReelStoriesOla/status/2136420227676053991",
+    "where": "Netflix UK (subscription)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/81074110",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.justwatch.com/uk/movie/outside-the-wire , https://www.netflix.com/gb/title/81074110",
+    "notes": "Actors: Anthony Mackie (Leo), Damson Idris. Clip of Leo revealing biotech prototype to soldiers. Local cinema: not showing (older title). Day-out: none found.",
+    "notion": "https://app.notion.com/p/441a78d29c8581e3a774fc09ea9e3f8c",
+    "trailer": "",
+    "actors": "Anthony Mackie (Leo), Damson Idris. Clip of Leo revealing biotech prototype to soldiers. Local cinema: not showing (older title). Day-out: none found.",
+    "cinema": "not showing (older title). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "The Beekeeper (2024)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/WrstleVault/status/2136462468092244222",
+    "where": "Sky Go / Now TV Cinema (subscription); Sky Store rent £3.49 / buy £5.99. Not on Prime or free. Apple TV page available.",
+    "primeAccess": "Not on Prime",
+    "rent": "£3.49 (Sky Store)",
+    "buy": "£5.99 (Sky Store)",
+    "watchUrl": "https://www.skystore.com/product/the-beekeeper/f7497d63-6b70-4e14-a5ad-a979cdd048bc",
+    "primeUrl": "",
+    "appleUrl": "https://tv.apple.com/gb/movie/the-beekeeper/umc.cmc.236g6no1akgiamb1z65me0p3v",
+    "otherLinks": "Sky Go, Now TV Cinema, Sky Store. JustWatch: https://www.justwatch.com/uk/movie/the-beekeeper-2024",
+    "notes": "Trailer: https://www.youtube.com/watch?v=CHKn-yDCE2w Actors: Jason Statham, Emmy Raver-Lampman, Josh Hutcherson, Jeremy Irons. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20 miles of...",
+    "notion": "https://app.notion.com/p/441a78d29c85811e8b11f56e414e4b08",
+    "trailer": "https://www.youtube.com/watch?v=CHKn-yDCE2w",
+    "actors": "Jason Statham, Emmy Raver-Lampman, Josh Hutcherson, Jeremy Irons. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Gree",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London. Clip from X: He's always armed as long as his breathing.",
+    "views": null
+  },
+  {
+    "title": "The International (2009)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/EloraBenneklt3/status/2136379072431202584",
+    "where": "Included with Prime Video UK until 31/12/2026 (leaving in 6 days). Also rent/buy on Amazon, Apple TV, Rakuten, Sky Store.",
+    "primeAccess": "Included with Prime",
+    "rent": "£3.49",
+    "buy": "£4.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/the-international",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0CGTBRPDN",
+    "appleUrl": "https://tv.apple.com/gb/movie/the-international/umc.cmc.61d6u8ldl8ju52tihbinpamhk",
+    "otherLinks": "https://www.justwatch.com/uk/movie/the-international",
+    "notes": "Trailer: https://www.youtube.com/watch?v=H6_WKbMqrRQ | Actors: Clive Owen, Naomi Watts | Local cinema: not showing locally (older title) | Day-out: none found | Temporary free until 31/12/2026",
+    "notion": "https://app.notion.com/p/441a78d29c8581c3a680f51404f659c8",
+    "trailer": "https://www.youtube.com/watch?v=H6_WKbMqrRQ",
+    "actors": "Clive Owen, Naomi Watts",
+    "cinema": "not showing locally (older title)",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "Unbreakable",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/phillipong3/status/2135759700331208907",
+    "where": "Disney+ (subscription); rent £3.49 / buy from £8.99 on Apple TV or Prime Video",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£8.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/unbreakable",
+    "primeUrl": "https://www.amazon.co.uk/Unbreakable-Bruce-Willis/dp/B0B8QH257J",
+    "appleUrl": "https://tv.apple.com/gb/movie/unbreakable/umc.cmc.2n2g4k0q5q5q5q5q5q5q5q5q",
+    "otherLinks": "Disney+, Sky Store, Rakuten TV",
+    "notes": "Trailer: https://www.youtube.com/watch?v=R_f1uCWKZQs Actors: Bruce Willis as David Dunn, Samuel L. Jackson. Local cinema: not currently showing within 3 miles of Palmers Green. Day-out: none found.",
+    "notion": "https://app.notion.com/p/440a78d29c858192b5f4eac1492b65b2",
+    "trailer": "https://www.youtube.com/watch?v=R_f1uCWKZQs",
+    "actors": "Bruce Willis as David Dunn, Samuel L. Jackson. Local cinema: not currently showing within 3 miles of Palmers Green. Day-out: none found.",
+    "cinema": "not currently showing within 3 miles of Palmers Green. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Gun Hill (2014)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Sammyp36987055/status/2136085009605746757",
+    "where": "Not available on UK streaming (BET+ US only); no confirmed Prime/Apple UK links",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.imdb.com/title/tt2069785/",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Actors: Larenz Tate (dual role). Features 52 Blocks fighting style in prison scenes. Local cinema: not showing (older title). Day-out: none found. Trailer: not searched (older title).",
+    "notion": "https://app.notion.com/p/440a78d29c8581b585effb9e6991f172",
+    "trailer": "",
+    "actors": "Larenz Tate (dual role). Features 52 Blocks fighting style in prison scenes. Local cinema: not showing (older title). Day-out: none found. Trailer: no",
+    "cinema": "not showing (older title). Day-out: none found. Trailer: not searched (older title).",
+    "dayOut": "none found. Trailer: not searched (older title).",
+    "views": null
+  },
+  {
+    "title": "High Potential",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/CinemaSavent/status/2135865471379345468",
+    "where": "Disney+ (UK)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.disneyplus.com/en-gb/browse/entity-high-potential",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Disney+ (subscription)",
+    "notes": "Actors: Kaitlin Olson, Daniel Sunjata. Single mom with 160 IQ joins LAPD. Based on French HPI. Local cinema: N/A (TV series). Day-out: none found.",
+    "notion": "https://app.notion.com/p/440a78d29c8581a7a66cf8561e18080f",
+    "trailer": "",
+    "actors": "Kaitlin Olson, Daniel Sunjata. Single mom with 160 IQ joins LAPD. Based on French HPI. Local cinema: N/A (TV series). Day-out: none found.",
+    "cinema": "N/A (TV series). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Lie to Me (2009-2011)",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/Raineyclips/status/2136131817597993429",
+    "where": "Included with Prime; Disney+; Season 1 free with ads on ITVX",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.primevideo.com/detail/0J5Q9R0Z0Z0Z0Z0Z0Z0Z0",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B00I0Y2Y0Y",
+    "appleUrl": "https://tv.apple.com/gb/show/lie-to-me",
+    "otherLinks": "Disney+; ITVX Season 1",
+    "notes": "Pilot scene: Ria Torres TSA agent recruited by Cal Lightman. Actors: Tim Roth, Monica Raymund, Kelli Williams. Local cinema: not showing (TV series). Day-out: none.",
+    "notion": "https://app.notion.com/p/440a78d29c8581eea143cf8b4d531262",
+    "trailer": "",
+    "actors": "Tim Roth, Monica Raymund, Kelli Williams. Local cinema: not showing (TV series). Day-out: none.",
+    "cinema": "not showing (TV series). Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Dirk Gently's Holistic Detective Agency",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ahlamspotlight/status/2135581358437421358",
+    "where": "Netflix UK (subscription) or buy on Apple TV / Amazon Video from £2.49/ep",
+    "primeAccess": "Rent or buy",
+    "rent": "£2.49/ep",
+    "buy": "from £2.49/ep (complete series ~£9.99)",
+    "watchUrl": "https://www.netflix.com/gb/title/80119426",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0H16NNVSV",
+    "appleUrl": "https://tv.apple.com/gb/show/dirk-gentlys-holistic-detective-agency/umc.cmc.7beaqac3w0vatdo7njbs7gl6b",
+    "otherLinks": "Netflix: https://www.netflix.com/gb/title/80119426",
+    "notes": "Actors: Samuel Barnett, Elijah Wood, Fiona Dourif (Bart). Local cinema: not showing locally (older series). Day-out: none found.",
+    "notion": "https://app.notion.com/p/43fa78d29c8581478932c370d44b183b",
+    "trailer": "",
+    "actors": "Samuel Barnett, Elijah Wood, Fiona Dourif (Bart). Local cinema: not showing locally (older series). Day-out: none found.",
+    "cinema": "not showing locally (older series). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "1899",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/jackofficial_01/status/2134252232954568990",
+    "where": "Netflix UK only (cancelled after S1)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/title/80214497",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.netflix.com/title/80214497",
+    "notes": "Netflix series from Dark creators, cancelled. Local cinema: skipped. Day-out: none found. Actors: Emily Beecham, Andreas Pietschmann. Trailer: not searched.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581088a4bfd5db3ade37f",
+    "trailer": "",
+    "actors": "Emily Beecham, Andreas Pietschmann. Trailer: not searched.",
+    "cinema": "skipped. Day-out: none found. Actors: Emily Beecham, Andreas Pietschmann. Trailer: not searched.",
+    "dayOut": "none found. Actors: Emily Beecham, Andreas Pietschmann. Trailer: not searched.",
+    "views": null
+  },
+  {
+    "title": "Silo",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/jackofficial_01/status/2134252232954568990",
+    "where": "Included with Apple TV (seasons 1-3 streaming; season 4 July 2027)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://tv.apple.com/gb/show/silo",
+    "primeUrl": "",
+    "appleUrl": "https://tv.apple.com/gb/show/silo",
+    "otherLinks": "",
+    "notes": "Apple TV series. Poster in clip mislabels as Netflix. Local cinema: skipped (series). Day-out: none found. Actors: Rebecca Ferguson. Trailer: not searched.",
+    "notion": "https://app.notion.com/p/43ca78d29c858108abd3e373d69cd1b5",
+    "trailer": "",
+    "actors": "Rebecca Ferguson. Trailer: not searched.",
+    "cinema": "skipped (series). Day-out: none found. Actors: Rebecca Ferguson. Trailer: not searched.",
+    "dayOut": "none found. Actors: Rebecca Ferguson. Trailer: not searched.",
+    "views": null
+  },
+  {
+    "title": "Reacher",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/jackofficial_01/status/2134252232954568990",
+    "where": "Included with Prime Video UK (all seasons)",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0H8N1B289",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0H8N1B289",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Season 4 on Prime. Local cinema: skipped (series). Day-out: none found. Actors: Alan Ritchson. Trailer: not searched (not new release film).",
+    "notion": "https://app.notion.com/p/43ca78d29c858199b7cef7c067982aca",
+    "trailer": "",
+    "actors": "Alan Ritchson. Trailer: not searched (not new release film).",
+    "cinema": "skipped (series). Day-out: none found. Actors: Alan Ritchson. Trailer: not searched (not new release film).",
+    "dayOut": "none found. Actors: Alan Ritchson. Trailer: not searched (not new release film).",
+    "views": null
+  },
+  {
+    "title": "The Day of the Jackal",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/jackofficial_01/status/2134252232954568990",
+    "where": "Sky Atlantic / NOW UK (season 2 March 2027)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.nowtv.com/watch/the-day-of-the-jackal",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.sky.com/watch/the-day-of-the-jackal",
+    "notes": "Sky Original. Local cinema: skipped. Day-out: none found. Actors: Eddie Redmayne, Lashana Lynch. Trailer: not searched.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581e0a661cbfc0de7e8ca",
+    "trailer": "",
+    "actors": "Eddie Redmayne, Lashana Lynch. Trailer: not searched.",
+    "cinema": "skipped. Day-out: none found. Actors: Eddie Redmayne, Lashana Lynch. Trailer: not searched.",
+    "dayOut": "none found. Actors: Eddie Redmayne, Lashana Lynch. Trailer: not searched.",
+    "views": null
+  },
+  {
+    "title": "Family Matters (2024)",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Justmoviesonx/status/2134287636454072826",
+    "where": "UK: no confirmed free options on Prime/Apple/Netflix. US: Viki, Tubi (free with ads), Amazon buy. Original Coupang Play.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.viki.com/tv/41000c-family-matters",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Not listed on JustWatch UK. Comment: not on Viki UK (HiTV reported).",
+    "notes": "Actors: Bae Doona, Ryoo Seung-bum, Baek Yoon-sik, Lomon, Lee Soo-hyun. Local cinema: check skipped (older title, not requested). Day-out: none found. Scene: Ji-woo vs school bully Kyu-tae; family has unique abilities (not pure special-forces). Trailer not searched.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581ca9c0ce490393f7c6b",
+    "trailer": "",
+    "actors": "Bae Doona, Ryoo Seung-bum, Baek Yoon-sik, Lomon, Lee Soo-hyun. Local cinema: check skipped (older title, not requested). Day-out: none found. Scene: J",
+    "cinema": "check skipped (older title, not requested). Day-out: none found. Scene: Ji-woo vs school bully Kyu-tae; family has unique abilities (not pure special-",
+    "dayOut": "none found. Scene: Ji-woo vs school bully Kyu-tae; family has unique abilities (not pure special-forces). Trailer not searched.",
+    "views": null
+  },
+  {
+    "title": "Commitment (2013)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/xelariz/status/2134355766362673195",
+    "where": "UK: not available on major streaming (JustWatch UK confirms no options). US: free with ads on Tubi/Roku/YouTube/Plex etc., Prime/Hi-YAH, rent/buy.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/movie/commitment-2013",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Not listed on JustWatch UK. US free options: Tubi, Roku Channel, YouTube Free, Plex, OnDemandKorea.",
+    "notes": "Actors: Choi Seung-hyun (T.O.P.), Han Ye-ri, Kim You-jung. Local cinema: check skipped (older title, not requested). Day-out: none found. Scene: North Korean spy's son (undercover high school student) deals with school bullies. Original title Dongchangsaeng / Alumni.",
+    "notion": "https://app.notion.com/p/43ca78d29c858132bb49f7860cdfea21",
+    "trailer": "",
+    "actors": "Choi Seung-hyun (T.O.P.), Han Ye-ri, Kim You-jung. Local cinema: check skipped (older title, not requested). Day-out: none found. Scene: North Korean ",
+    "cinema": "check skipped (older title, not requested). Day-out: none found. Scene: North Korean spy's son (undercover high school student) deals with school bull",
+    "dayOut": "none found. Scene: North Korean spy's son (undercover high school student) deals with school bullies. Original title Dongchangsaeng / Alumni.",
+    "views": null
+  },
+  {
+    "title": "The Bourne Identity (2002)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: Included with Prime; free with ads on Channel 4/5; rent/buy on Apple/Prime.",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B082HYKRYW",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Matt Damon. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c85811f99d0cf193362d6e2",
+    "trailer": "",
+    "actors": "Matt Damon. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Zero Dark Thirty (2012)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: rent or buy on Prime Video / Apple TV (~£3.49 rent / £5.99 buy). Not included with Prime.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0C77XZ9SY",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Jessica Chastain. Local cinema: skipped (older). Day-out: none found.",
+    "notion": "https://app.notion.com/p/43ca78d29c85813e9bceecaeb4a05cd7",
+    "trailer": "",
+    "actors": "Jessica Chastain. Local cinema: skipped (older). Day-out: none found.",
+    "cinema": "skipped (older). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "The Bourne Ultimatum (2007)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch for current free options.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Matt Damon. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581778ec7c19c8c406b93",
+    "trailer": "",
+    "actors": "Matt Damon. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The Bourne Supremacy (2004)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch for current free options.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Matt Damon. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581a48e3be2b76d6c119c",
+    "trailer": "",
+    "actors": "Matt Damon. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The Gray Man (2022)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: Netflix only (subscription). Not on Prime or Apple free.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/movie/the-gray-man-2022",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Ryan Gosling, Chris Evans. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581179c70c758b5a354b1",
+    "trailer": "",
+    "actors": "Ryan Gosling, Chris Evans. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Body of Lies (2008)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Leonardo DiCaprio, Russell Crowe. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c85810288dcd71983a20537",
+    "trailer": "",
+    "actors": "Leonardo DiCaprio, Russell Crowe. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Sicario: Day of the Soldado (2018)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c85810ea017fe9348b69b89",
+    "trailer": "",
+    "actors": "",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Spy Game (2001)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Robert Redford, Brad Pitt. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581599b2ac07373d9c5dd",
+    "trailer": "",
+    "actors": "Robert Redford, Brad Pitt. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Sicario (2015)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: free on BBC iPlayer; rent/buy on Prime/Apple; Lionsgate+ channel.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.bbc.co.uk/iplayer/episode/m001x106/sicario",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Emily Blunt, Benicio Del Toro, Josh Brolin. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c858170a54ce017169d7d07",
+    "trailer": "",
+    "actors": "Emily Blunt, Benicio Del Toro, Josh Brolin. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Safe House (2012)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Denzel Washington, Ryan Reynolds. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581d686f4e26228aefc0a",
+    "trailer": "",
+    "actors": "Denzel Washington, Ryan Reynolds. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Argo (2012)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: HBO Max (subscription); rent/buy on Prime/Apple (~£3.49/£7.99).",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/Argo-Ben-Affleck/dp/B00HEYRIMI",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Ben Affleck. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581f8ad4ff7534c046a4b",
+    "trailer": "",
+    "actors": "Ben Affleck. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The Recruit (2003)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Al Pacino, Colin Farrell. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c85814a9d1fdabf5cd6022d",
+    "trailer": "",
+    "actors": "Al Pacino, Colin Farrell. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Salt (2010)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Angelina Jolie. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581ad9639c1a9c183aa8e",
+    "trailer": "",
+    "actors": "Angelina Jolie. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The Good Shepherd (2006)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Matt Damon, Angelina Jolie. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581be9b3ad748ccd8c9ba",
+    "trailer": "",
+    "actors": "Matt Damon, Angelina Jolie. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The November Man (2014)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Pierce Brosnan. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581dcb9c9db9bde7dc997",
+    "trailer": "",
+    "actors": "Pierce Brosnan. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Jason Bourne (2016)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Matt Damon. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581fe9facc3bd3d50ee5d",
+    "trailer": "",
+    "actors": "Matt Damon. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The Amateur (2025)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: Disney+ (subscription); rent/buy on Prime/Apple.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.disneyplus.com",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Rami Malek. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c858152aeeed524ac16bdd6",
+    "trailer": "",
+    "actors": "Rami Malek. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "The Report (2019)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically on Amazon Prime or rent/buy; check JustWatch.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Adam Driver. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581599cead60f5df6d39c",
+    "trailer": "",
+    "actors": "Adam Driver. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Clear and Present Danger (1994)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: typically rent/buy on Prime/Apple; check JustWatch.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Harrison Ford. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581aebe7bcaa387448be3",
+    "trailer": "",
+    "actors": "Harrison Ford. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Kandahar (2023)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/ScenesPro/status/2134224599097237866",
+    "where": "UK: Included with Prime.",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/0Kandahar2023",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "From CIA movies list. Actors: Gerard Butler. Local cinema: skipped. Day-out: none.",
+    "notion": "https://app.notion.com/p/43ca78d29c8581b7a59ef1be0e468bc4",
+    "trailer": "",
+    "actors": "Gerard Butler. Local cinema: skipped. Day-out: none.",
+    "cinema": "skipped. Day-out: none.",
+    "dayOut": "none.",
+    "views": null
+  },
+  {
+    "title": "Mutiny (2026)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/MovSto/status/2134375366169186402",
+    "where": "UK: streaming on Sky Go / NOW Cinema (Cinema Membership add-on). Not included with Prime or Apple TV. Rent/buy not primary option currently.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.nowtv.com/watch/mutiny/A5EK6sKrAayeQHJk1jmDw",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Actors: Jason Statham, Annabelle Wallis, Roland Møller. Trailer: https://www.youtube.com/watch?v=2Iqvbe98Gb4. Local cinema: not currently showing (within 3 miles of Palmers Green). Day-out: none found. Released Aug 21 2026; on Sky from Nov 6.",
+    "notion": "https://app.notion.com/p/43ca78d29c85813abe1bcd487b9212dd",
+    "trailer": "https://www.youtube.com/watch?v=2Iqvbe98Gb4.",
+    "actors": "Jason Statham, Annabelle Wallis, Roland Møller. Trailer: https://www.youtube.com/watch?v=2Iqvbe98Gb4. Local cinema: not currently showing (within 3 mi",
+    "cinema": "not currently showing (within 3 miles of Palmers Green). Day-out: none found. Released Aug 21 2026; on Sky from Nov 6.",
+    "dayOut": "none found. Released Aug 21 2026; on Sky from Nov 6.",
+    "views": null
+  },
+  {
+    "title": "We Have a Ghost (2023)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/TitisFrame/status/2134234915466097003?s=20",
+    "where": "Netflix UK (subscription, with ads or standard)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/80230619",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Actors: David Harbour (Ernest), Anthony Mackie, Jahi Di'Allo Winston. Local cinema: not showing (older title). Day-out: none found. Scene: gas station floating/ghost encounter.",
+    "notion": "https://app.notion.com/p/43ca78d29c858137bee6d3faf575127a",
+    "trailer": "",
+    "actors": "David Harbour (Ernest), Anthony Mackie, Jahi Di'Allo Winston. Local cinema: not showing (older title). Day-out: none found. Scene: gas station floatin",
+    "cinema": "not showing (older title). Day-out: none found. Scene: gas station floating/ghost encounter.",
+    "dayOut": "none found. Scene: gas station floating/ghost encounter.",
+    "views": null
+  },
+  {
+    "title": "S.W.A.T.: Under Siege (2017)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/sevy_owns/status/2134394925194371141",
+    "where": "Rent HD £3.49 / Buy HD £4.99 on Amazon Prime Video UK and Apple TV Store. Not included with Prime or Apple TV subscription. No free streaming options.",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£4.99",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B09RQF95WT",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B09RQF95WT",
+    "appleUrl": "https://tv.apple.com/gb/movie/swat-under-siege/umc.cmc.7grlrel4uo1exclhdsvsmvgsi",
+    "otherLinks": "https://www.justwatch.com/uk/movie/s-w-a-t-under-siege",
+    "notes": "Trailer: https://www.youtube.com/watch?v=fiAd8rxYAFs Actors: Michael Jai White (Scorpion), Sam Jaeger, Adrianne Palicki. Local cinema: not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found. X clip of prisoner Scorpion becoming asset.",
+    "notion": "https://app.notion.com/p/43ca78d29c85817dbd9ceee3b6290c63",
+    "trailer": "https://www.youtube.com/watch?v=fiAd8rxYAFs",
+    "actors": "Michael Jai White (Scorpion), Sam Jaeger, Adrianne Palicki. Local cinema: not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found. X ",
+    "cinema": "not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found. X clip of prisoner Scorpion becoming asset.",
+    "dayOut": "none found. X clip of prisoner Scorpion becoming asset.",
+    "views": null
+  },
+  {
+    "title": "Frisco King",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/SM_TechB3aute/status/2133999275537227991",
+    "where": "Paramount+ (subscription ~£7.99/mo) from 18 Dec 2026. Also available via Paramount+ Amazon Channel on Amazon UK (paid add-on, not included with Prime). Paramount+ Apple TV channel also available. Not free.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/frisco-king",
+    "primeUrl": "https://www.justwatch.com/uk/tv-series/frisco-king",
+    "appleUrl": "",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/tv-series/frisco-king | Paramount+ Amazon Channel on Amazon UK",
+    "notes": "Trailer: https://www.youtube.com/watch?v=wAFHBHXUzWE Actors: Samuel L. Jackson as Russell Lee Washington Jr., Asa Germann as Teddy, Kai Caster, Lilah Pate, Savanna Gann. Premiere 18 Dec 2026 on Paramount+ (first two episodes). Available via Paramount+ Amazon Channel on Amazon UK (paid add-on, confir...",
+    "notion": "https://app.notion.com/p/43ba78d29c85814587eec1cf100d9cdb",
+    "trailer": "https://www.youtube.com/watch?v=wAFHBHXUzWE",
+    "actors": "Samuel L. Jackson as Russell Lee Washington Jr., Asa Germann as Teddy, Kai Caster, Lilah Pate, Savanna Gann. Premiere 18 Dec 2026 on Paramount+ (first",
+    "cinema": "not showing. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Big Stan",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/EloraBenneklt3/status/2133906025052885338",
+    "where": "Rent or buy on Amazon Prime Video UK and Apple TV UK. Rent £3.49 / buy £5.99. Not included with Prime or free streaming.",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£5.99",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B011DD4QCA",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B011DD4QCA",
+    "appleUrl": "https://tv.apple.com/gb/movie/big-stan/umc.cmc.5k0v3q0p3q0p3q0p3q0p",
+    "otherLinks": "Sky Store",
+    "notes": "Trailer: https://www.youtube.com/watch?v=kCdtAFar0XM Actors: Rob Schneider, David Carradine, Jennifer Morrison, Scott Wilson. Local cinema: not showing locally. Day-out: none found.",
+    "notion": "https://app.notion.com/p/43ba78d29c85816aa0e1c9746caed5e1",
+    "trailer": "https://www.youtube.com/watch?v=kCdtAFar0XM",
+    "actors": "Rob Schneider, David Carradine, Jennifer Morrison, Scott Wilson. Local cinema: not showing locally. Day-out: none found.",
+    "cinema": "not showing locally. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "The Wandering Earth 2",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/filmmatchapp/status/2134314980874895837",
+    "where": "UK: Rent/buy only. No free streaming. Rent from £2.49 (Rakuten TV) or £3.49 (Amazon/Apple/Sky Store). Buy from ~£6.99-9.99.",
+    "primeAccess": "Rent or buy",
+    "rent": "£2.49-£3.49",
+    "buy": "£6.99-£9.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/the-wandering-earth-2",
+    "primeUrl": "https://www.amazon.co.uk/Wandering-Earth-II-Andy-Lau/dp/B0CK5Z5LNQ",
+    "appleUrl": "https://tv.apple.com/gb/movie/the-wandering-earth-ii/umc.cmc.3q7k8m5n0p1q2r3s4t5u6v7w8x9y0z",
+    "otherLinks": "Rakuten TV, Sky Store",
+    "notes": "Trailer: https://www.youtube.com/watch?v=8ZIfInUTiIg. Actors: Andy Lau, Wu Jing. Local cinema: not currently showing (2023 release). Day-out: none found.",
+    "notion": "https://app.notion.com/p/43ba78d29c85819a844ed2302dd2c9b5",
+    "trailer": "https://www.youtube.com/watch?v=8ZIfInUTiIg.",
+    "actors": "Andy Lau, Wu Jing. Local cinema: not currently showing (2023 release). Day-out: none found.",
+    "cinema": "not currently showing (2023 release). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Never Surrender",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/DTAOWY/status/2134297199660126387",
+    "where": "UK: On Netflix (subscription). No free streaming. Available on Netflix and Netflix Standard with Ads.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/movie/never-surrender-2026",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Netflix",
+    "notes": "Indonesian Netflix original (2026, dir. Sidharta Tata). Ex-special forces grandfather vs criminals in remote village with grandchildren. Trailer: https://www.youtube.com/watch?v=o0d1IA85D9o. Local cinema: N/A (streaming exclusive). Day-out: none found. Identified via reply IMDB link after caption la...",
+    "notion": "https://app.notion.com/p/43ba78d29c8581ae9d12c4b59aea8670",
+    "trailer": "https://www.youtube.com/watch?v=o0d1IA85D9o.",
+    "actors": "",
+    "cinema": "N/A (streaming exclusive). Day-out: none found. Identified via reply IMDB link after caption lacked title.",
+    "dayOut": "none found. Identified via reply IMDB link after caption lacked title.",
+    "views": null
+  },
+  {
+    "title": "Generation Kill",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/JusticeHazard/status/2133517364196933658",
+    "where": "Stream on HBO Max / HBO Max Amazon Channel (£5.99/mo) or NOW/Sky Atlantic. Buy season on Amazon Video (~£16.99) or Apple TV Store (from £12.99). Not included with Prime or Apple TV subscription. No free options.",
+    "primeAccess": "Rent or buy",
+    "rent": "Unavailable",
+    "buy": "£16.99 season Amazon / from £12.99 Apple",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/generation-kill",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0GV5C7YCL",
+    "appleUrl": "https://tv.apple.com/gb/show/generation-kill/umc.cmc.p6rbm2rlzcrspjysetgpn660",
+    "otherLinks": "HBO Max: https://www.hbomax.com/gb/en/show/d24904ad-9b39-4117-abf1-e22496ba98a9; NOW: https://www.nowtv.com (Sky Atlantic)",
+    "notes": "Trailer: https://www.youtube.com/watch?v=vZwRpmSViHU. Actors: Alexander Skarsgård, James Ransone, Lee Tergesen. Local cinema: not showing locally. Day-out: none found. HBO miniseries (2008) based on Evan Wright's book about US Marines in the 2003 Iraq invasion.",
+    "notion": "https://app.notion.com/p/439a78d29c8581718dadfca745cf486f",
+    "trailer": "https://www.youtube.com/watch?v=vZwRpmSViHU.",
+    "actors": "Alexander Skarsgård, James Ransone, Lee Tergesen. Local cinema: not showing locally. Day-out: none found. HBO miniseries (2008) based on Evan Wright's",
+    "cinema": "not showing locally. Day-out: none found. HBO miniseries (2008) based on Evan Wright's book about US Marines in the 2003 Iraq invasion.",
+    "dayOut": "none found. HBO miniseries (2008) based on Evan Wright's book about US Marines in the 2003 Iraq invasion.",
+    "views": null
+  },
+  {
+    "title": "The Brave (2017)",
+    "type": "Show",
+    "ukArea": "",
+    "clipUrl": "https://x.com/davidaeofficial/status/2133087494736589209",
+    "where": "Not available for streaming in the UK (JustWatch UK). No Prime, Apple TV, Netflix, or other major UK services listed.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/the-brave",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=IfMJI9RFTSU Actors: Anne Heche, Mike Vogel, Tate Ellington. Local cinema: not showing locally. Day-out: none found. Clip from ep 2 Moscow Rules (dir. Yves Simoneau); caption mislabels as Taliban movie.",
+    "notion": "https://app.notion.com/p/438a78d29c858169b0ccdc96dba1f0e1",
+    "trailer": "https://www.youtube.com/watch?v=IfMJI9RFTSU",
+    "actors": "Anne Heche, Mike Vogel, Tate Ellington. Local cinema: not showing locally. Day-out: none found. Clip from ep 2 Moscow Rules (dir. Yves Simoneau); capt",
+    "cinema": "not showing locally. Day-out: none found. Clip from ep 2 Moscow Rules (dir. Yves Simoneau); caption mislabels as Taliban movie.",
+    "dayOut": "none found. Clip from ep 2 Moscow Rules (dir. Yves Simoneau); caption mislabels as Taliban movie.",
+    "views": null
+  },
+  {
+    "title": "Black Lightning",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/epicclamp/status/2132874358439719131",
+    "where": "Free with ads on ITVX; buy seasons on Amazon Video / Apple TV / Sky Store",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "from £9.99/season",
+    "watchUrl": "https://www.itv.com/watch/black-lightning",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0GQD6C9GQ",
+    "appleUrl": "https://tv.apple.com/gb/show/black-lightning",
+    "otherLinks": "ITVX free with ads: https://www.itv.com/watch ; ITVX Premium",
+    "notes": "Trailer: https://www.youtube.com/watch?v=3LAUGA01mUc | Actors: Cress Williams, China Anne McClain, Nafessa Williams, Christine Adams | Local cinema: not showing locally | Day-out: none found",
+    "notion": "https://app.notion.com/p/438a78d29c8581759fbcec373c0f3e5c",
+    "trailer": "https://www.youtube.com/watch?v=3LAUGA01mUc",
+    "actors": "Cress Williams, China Anne McClain, Nafessa Williams, Christine Adams",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "War Machine (2026)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/callmemeje/status/2132374052438184135",
+    "where": "Netflix UK subscription",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/81768525",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.netflix.com/gb/title/81768525",
+    "notes": "Trailer: https://www.youtube.com/watch?v=AFuE1LRxm80 | Actors: Alan Ritchson, Dennis Quaid, Stephan James, Jai Courtney, Esai Morales | Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS) | Day-out: No fixed-price day-out / multi-film package found within 2...",
+    "notion": "https://app.notion.com/p/437a78d29c8581cdb2abd16a0cfbd169",
+    "trailer": "https://www.youtube.com/watch?v=AFuE1LRxm80",
+    "actors": "Alan Ritchson, Dennis Quaid, Stephan James, Jai Courtney, Esai Morales",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS)",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London",
+    "views": null
+  },
+  {
+    "title": "The Gorge (2025)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/filmmatchapp/status/2132406025059721631",
+    "where": "Included with Apple TV subscription (Apple TV+). Also available via Apple TV channel on Prime Video. No free streaming or rent/buy options listed on JustWatch UK.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://tv.apple.com/gb/movie/the-gorge/umc.cmc.26o403koqo2klixc0jtqy6tmc",
+    "primeUrl": "",
+    "appleUrl": "https://tv.apple.com/gb/movie/the-gorge/umc.cmc.26o403koqo2klixc0jtqy6tmc",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/movie/the-gorge",
+    "notes": "Trailer: https://www.youtube.com/watch?v=coMhgrgdYqg Actors: Miles Teller (Levi), Anya Taylor-Joy (Drasa), Sigourney Weaver. Local cinema: not currently showing within 3 miles of Palmers Green N13 5LS. Day-out: none found within 20 miles of Greater London.",
+    "notion": "https://app.notion.com/p/437a78d29c85812cba62eb7ce3753c74",
+    "trailer": "https://www.youtube.com/watch?v=coMhgrgdYqg",
+    "actors": "Miles Teller (Levi), Anya Taylor-Joy (Drasa), Sigourney Weaver. Local cinema: not currently showing within 3 miles of Palmers Green N13 5LS. Day-out: ",
+    "cinema": "not currently showing within 3 miles of Palmers Green N13 5LS. Day-out: none found within 20 miles of Greater London.",
+    "dayOut": "none found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Rage of Stars",
+    "type": "Film",
+    "ukArea": "",
+    "clipUrl": "https://x.com/KINGADEX01/status/2132445496178254316",
+    "where": "UK availability still unconfirmed as of 21 Dec 2026. Official site lists worldwide VOD from 16 Oct 2026 including Netflix and Amazon Prime in 70+ countries. Confirmed on Netflix/Prime in France and some other markets; JustWatch UK page 404, no direct UK Prime/Apple TV/Netflix links found. Check local apps. Official: https://www.rageofstars.com/",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.rageofstars.com/",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=F5bYhuO2Rkg Actors: Andrea Tivadar (Jemma), Jord Knotter, Jack McEvoy, Elijah Rowen, Małgorzata Klara. Local cinema: not showing locally (within 3 miles of Palmers Green N13 5LS). Day-out: none found. Refreshed 21 Dec 2026: UK streaming still unconfirmed desp...",
+    "notion": "https://app.notion.com/p/436a78d29c8581ccbf00e5992c3a2c96",
+    "trailer": "https://www.youtube.com/watch?v=F5bYhuO2Rkg",
+    "actors": "Andrea Tivadar (Jemma), Jord Knotter, Jack McEvoy, Elijah Rowen, Małgorzata Klara. Local cinema: not showing locally (within 3 miles of Palmers Green ",
+    "cinema": "not showing locally (within 3 miles of Palmers Green N13 5LS). Day-out: none found. Refreshed 21 Dec 2026: UK streaming still unconfirmed despite offi",
+    "dayOut": "none found. Refreshed 21 Dec 2026: UK streaming still unconfirmed despite official worldwide claim.",
+    "views": null
+  },
+  {
+    "title": "Thunderbolts*",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/tweetsbyzyl/status/2132029576540737557",
+    "where": "Disney+ subscription (Paid); rent from £3.49 on Amazon Prime Video UK or Apple TV GB; buy from £9.99",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£9.99",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0FBJT3NVT",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0FBJT3NVT",
+    "appleUrl": "https://tv.apple.com/gb/movie/thunderbolts",
+    "otherLinks": "Disney+ UK; Sky Store; Rakuten TV",
+    "notes": "Trailer: https://www.youtube.com/watch?v=-sAOWhvheK8 Actors: Florence Pugh, Sebastian Stan, Lewis Pullman, Julia Louis-Dreyfus, David Harbour Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found wit...",
+    "notion": "https://app.notion.com/p/435a78d29c858146af83fd394bc942cc",
+    "trailer": "https://www.youtube.com/watch?v=-sAOWhvheK8",
+    "actors": "Florence Pugh, Sebastian Stan, Lewis Pullman, Julia Louis-Dreyfus, David Harbour Local cinema: Not currently showing in local cinemas (within 3 miles ",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Spectral",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Cele__Audu/status/2131781666243035273",
+    "where": "Netflix UK (subscription, including with ads); no rent/buy options confirmed on Prime or Apple",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/80098200",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Netflix UK",
+    "notes": "Trailer: https://www.youtube.com/watch?v=rmC3ZhIHHi4 Actors: James Badge Dale, Emily Mortimer, Max Martini, Bruce Greenwood Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20 miles of Gr...",
+    "notion": "https://app.notion.com/p/435a78d29c8581029e46e348a7b4787e",
+    "trailer": "https://www.youtube.com/watch?v=rmC3ZhIHHi4",
+    "actors": "James Badge Dale, Emily Mortimer, Max Martini, Bruce Greenwood Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London. Runtime ~107 min. Weta gear.",
+    "views": null
+  },
+  {
+    "title": "Mechanic: Resurrection",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/sevy_owns/status/2131858859081806204",
+    "where": "Free with ads on ITVX and YouTube Free; rent/buy on Apple TV, Amazon, Sky Store (~£3.49 rent / £5.99 buy); Now TV Cinema / ITVX Premium subscription",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£5.99",
+    "watchUrl": "https://www.itv.com/watch/mechanic-resurrection/10a3639",
+    "primeUrl": "https://www.amazon.co.uk/Mechanic-Resurrection-Dennis-Gansel/dp/B0GV8Y9S74",
+    "appleUrl": "https://tv.apple.com/gb/movie/mechanic-resurrection/umc.cmc.4b9037408wd865h0yueo0sngt",
+    "otherLinks": "ITVX free with ads, YouTube Free, Now TV Cinema",
+    "notes": "Trailer: https://www.youtube.com/watch?v=QF903RaKLvs Actors: Jason Statham, Jessica Alba, Tommy Lee Jones, Michelle Yeoh Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20 miles of Great...",
+    "notion": "https://app.notion.com/p/435a78d29c8581d28de0da494b9c2854",
+    "trailer": "https://www.youtube.com/watch?v=QF903RaKLvs",
+    "actors": "Jason Statham, Jessica Alba, Tommy Lee Jones, Michelle Yeoh Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 ",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London. Runtime ~99 min.",
+    "views": null
+  },
+  {
+    "title": "Mayor of Kingstown",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/its__pearls/status/2131470088322597119",
+    "where": "Netflix UK (seasons 1-4), Paramount+ UK; buy on Amazon Prime Video / Apple TV / Sky Store",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "£7.99 per season (HD on Amazon)",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/mayor-of-kingstown",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0B8JH5QXT",
+    "appleUrl": "https://tv.apple.com/gb/show/mayor-of-kingstown/umc.cmc.52b8sl24cni4kw4b75afuatt8",
+    "otherLinks": "https://www.netflix.com/gb/title/81630938 ; https://www.paramountplus.com/gb/shows/mayor-of-kingstown/",
+    "notes": "Trailer: https://www.youtube.com/watch?v=17Ou5_Dk2Oo . Actors: Jeremy Renner, Hugh Dillon, Kyle Chandler. Local cinema: not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "notion": "https://app.notion.com/p/435a78d29c8581c3a873c28664a69081",
+    "trailer": "https://www.youtube.com/watch?v=17Ou5_Dk2Oo",
+    "actors": "Jeremy Renner, Hugh Dillon, Kyle Chandler. Local cinema: not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No",
+    "cinema": "not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Tom Clancy's Jack Ryan",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/KINGADEX01/status/2132083102206103990",
+    "where": "Included with Amazon Prime Video (UK). Buy seasons from £9.99 on Amazon/Apple/Sky. Official Prime original.",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "£9.99 per season / £55.96 all seasons",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B07F6W6N6K",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B07F6W6N6K",
+    "appleUrl": "",
+    "otherLinks": "Apple TV Store (buy), Sky Store (buy)",
+    "notes": "Trailer: https://www.youtube.com/watch?v=Un2zXkM-03U Actors: John Krasinski as Jack Ryan, Wendell Pierce as James Greer, Noomi Rapace. Season 2 Venezuela briefing scene (S2E1 Cargo). Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-pri...",
+    "notion": "https://app.notion.com/p/435a78d29c8581a4971fdabed4851acf",
+    "trailer": "https://www.youtube.com/watch?v=Un2zXkM-03U",
+    "actors": "John Krasinski as Jack Ryan, Wendell Pierce as James Greer, Noomi Rapace. Season 2 Venezuela briefing scene (S2E1 Cargo). Local cinema: Not currently ",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "A Working Man (2025)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/Leezahere/status/2131436905917296972",
+    "where": "Included with Prime (UK); also rent from £2.99 / buy £9.99 on Prime Video, Apple TV, Rakuten, Sky Store. Official trailer on YouTube.",
+    "primeAccess": "Included with Prime",
+    "rent": "£2.99",
+    "buy": "£9.99",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0DV2Q5FTT",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0DV2Q5FTT",
+    "appleUrl": "https://tv.apple.com/gb/movie/a-working-man/umc.cmc.3n73i0putsv1s3jm23i29bdv2",
+    "otherLinks": "https://www.justwatch.com/uk/movie/levons-trade",
+    "notes": "Trailer: https://www.youtube.com/watch?v=zTbgNC42Ops Actors: Jason Statham (Levon Cade), Michael Peña, David Harbour, Arianna Rivas, Jason Flemyng. Local cinema: not currently showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "notion": "https://app.notion.com/p/434a78d29c858141bfa0c98f3966f0df",
+    "trailer": "https://www.youtube.com/watch?v=zTbgNC42Ops",
+    "actors": "Jason Statham (Levon Cade), Michael Peña, David Harbour, Arianna Rivas, Jason Flemyng. Local cinema: not currently showing within 3 miles of Palmers G",
+    "cinema": "not currently showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Bastille Day (2016)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/clipsbydim/status/2131666068209021027",
+    "where": "Rent or buy on Amazon/Apple/Rakuten/Sky from £3.49; streaming on Studiocanal channels (add-on). Not free on Prime or Apple TV.",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£3.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/bastille-day",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/",
+    "appleUrl": "https://tv.apple.com/gb/",
+    "otherLinks": "Rakuten TV, Sky Store",
+    "notes": "Trailer: https://www.youtube.com/watch?v=tO7fJBipjT8. Actors: Idris Elba, Richard Madden. US title: The Take. Local cinema: not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "notion": "https://app.notion.com/p/434a78d29c85810d82a1c238bfe43021",
+    "trailer": "https://www.youtube.com/watch?v=tO7fJBipjT8.",
+    "actors": "Idris Elba, Richard Madden. US title: The Take. Local cinema: not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "cinema": "not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Kyle XY",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Tegadeyforyou/status/2131662227182624857",
+    "where": "Buy on Amazon Prime Video (episodes ~£2.49, seasons ~£16-21) and Apple TV UK. No current free/subscription streaming in UK.",
+    "primeAccess": "Rent or buy",
+    "rent": "N/A",
+    "buy": "£2.49 per episode / ~£16-21 per season",
+    "watchUrl": "https://tv.apple.com/gb/show/kyle-xy/umc.cmc.2e9t35a9g35dt08321a97hrm4",
+    "primeUrl": "https://www.amazon.co.uk/Kyle-XY-Season-1/dp/B00ET0YZTY",
+    "appleUrl": "https://tv.apple.com/gb/show/kyle-xy/umc.cmc.2e9t35a9g35dt08321a97hrm4",
+    "otherLinks": "https://www.justwatch.com/uk/tv-series/kyle-xy",
+    "notes": "Trailer: https://www.youtube.com/watch?v=edxTxfD0DqA Actors: Matt Dallas (Kyle), Marguerite MacIntyre, Bruce Thomas, April Matson, Jean-Luc Bilodeau, Jaimie Alexander. Local cinema: not showing (TV series). Day-out: none found.",
+    "notion": "https://app.notion.com/p/434a78d29c858107b262f829d70e4dac",
+    "trailer": "https://www.youtube.com/watch?v=edxTxfD0DqA",
+    "actors": "Matt Dallas (Kyle), Marguerite MacIntyre, Bruce Thomas, April Matson, Jean-Luc Bilodeau, Jaimie Alexander. Local cinema: not showing (TV series). Day-",
+    "cinema": "not showing (TV series). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Love, Death & Robots: Shape-Shifters",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/eddybbyrita/status/2131408782659858614",
+    "where": "Netflix UK (subscription)",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/80174608",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.netflix.com/gb/title/80174608",
+    "notes": "Trailer: https://www.youtube.com/watch?v=s4BTHHhrbto Actors: Graham Hamilton (Decker), Adam Bartley (Sobieski). Local cinema: not showing. Day-out: none found. Episode from Love, Death & Robots S1E10 (2019), werewolf Marines in Afghanistan.",
+    "notion": "https://app.notion.com/p/433a78d29c8581a0834bee795c7c7122",
+    "trailer": "https://www.youtube.com/watch?v=s4BTHHhrbto",
+    "actors": "Graham Hamilton (Decker), Adam Bartley (Sobieski). Local cinema: not showing. Day-out: none found. Episode from Love, Death & Robots S1E10 (2019), wer",
+    "cinema": "not showing. Day-out: none found. Episode from Love, Death & Robots S1E10 (2019), werewolf Marines in Afghanistan.",
+    "dayOut": "none found. Episode from Love, Death & Robots S1E10 (2019), werewolf Marines in Afghanistan.",
+    "views": null
+  },
+  {
+    "title": "Road House 2",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/everymovieplug/status/2129977419348259185",
+    "where": "Premieres on Prime Video March 31, 2027. Included with Prime.",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.primevideo.com/",
+    "primeUrl": "https://www.primevideo.com/",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=TdtTf-A-GFY Actors: Jake Gyllenhaal, Dave Bautista, Leila George, Aldis Hodge. Local cinema: not showing (streaming premiere March 31 2027). Day-out: none found.",
+    "notion": "https://app.notion.com/p/430a78d29c8581d88e16e6128ce91585",
+    "trailer": "https://www.youtube.com/watch?v=TdtTf-A-GFY",
+    "actors": "Jake Gyllenhaal, Dave Bautista, Leila George, Aldis Hodge. Local cinema: not showing (streaming premiere March 31 2027). Day-out: none found.",
+    "cinema": "not showing (streaming premiere March 31 2027). Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Road House 2 (2027)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/everymovieplug/status/2129977419348259185",
+    "where": "Coming exclusively to Prime Video on 31 March 2027 (Included with Prime). Not currently available. Official trailer on YouTube.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.youtube.com/watch?v=TdtTf-A-GFY",
+    "primeUrl": "https://www.primevideo.com",
+    "appleUrl": "",
+    "otherLinks": "Official trailer: https://www.youtube.com/watch?v=TdtTf-A-GFY | IGN: https://www.ign.com/videos/road-house-2-official-teaser-trailer",
+    "notes": "Trailer: https://www.youtube.com/watch?v=TdtTf-A-GFY | Actors: Jake Gyllenhaal, Dave Bautista, Leila George, Aldis Hodge | Local cinema: not showing (streaming exclusive, not released) | Day-out: none found",
+    "notion": "https://app.notion.com/p/430a78d29c8581f2b89cce957b34c3bc",
+    "trailer": "https://www.youtube.com/watch?v=TdtTf-A-GFY",
+    "actors": "Jake Gyllenhaal, Dave Bautista, Leila George, Aldis Hodge",
+    "cinema": "not showing (streaming exclusive, not released)",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "Agent Recon",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Gracecity4real/status/2129472244145426657",
+    "where": "UK: Streaming on Paramount+; rent/buy on Amazon Video (HD rent £1.99 / buy £6.99) and Apple TV Store.",
+    "primeAccess": "Rent or buy",
+    "rent": "£1.99",
+    "buy": "£6.99",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0D68VR1VM",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0D68VR1VM",
+    "appleUrl": "https://tv.apple.com/gb/movie/agent-recon/umc.cmc.3rox43opmojlc5f0wuo1x5m13",
+    "otherLinks": "Paramount+ (various tiers); JustWatch UK: https://www.justwatch.com/uk/movie/agent-recon",
+    "notes": "Trailer: https://www.youtube.com/watch?v=X3qvuTsxmiQ Actors: Derek Ting (Jim Yung), Chuck Norris (Captain Alastair), Marc Singer (Colonel Green). Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found...",
+    "notion": "https://app.notion.com/p/42fa78d29c858149ab78de13463171ff",
+    "trailer": "https://www.youtube.com/watch?v=X3qvuTsxmiQ",
+    "actors": "Derek Ting (Jim Yung), Chuck Norris (Captain Alastair), Marc Singer (Colonel Green). Local cinema: Not currently showing in local cinemas (within 3 mi",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Off the Grid (2025)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/ahzeez_xma/status/2129820312971931938",
+    "where": "Included with Amazon Prime Video (UK). Rent from £2.49, buy from £3.99 on Amazon, Apple TV, Sky Store, Rakuten.",
+    "primeAccess": "Included with Prime",
+    "rent": "£2.49",
+    "buy": "£3.99",
+    "watchUrl": "https://www.amazon.co.uk/Off-Grid-Johnny-Martin/dp/B0FR9MYJ4Y",
+    "primeUrl": "https://www.amazon.co.uk/Off-Grid-Johnny-Martin/dp/B0FR9MYJ4Y",
+    "appleUrl": "https://tv.apple.com/gb/movie/off-the-grid/umc.cmc.l12wblrzt77gaj62incyueic",
+    "otherLinks": "https://www.justwatch.com/uk/movie/off-the-grid-2025",
+    "notes": "Trailer: https://www.youtube.com/watch?v=c3WkhVLqKaI. Actors: Josh Duhamel (Jack Guy), Greg Kinnear, María Elisa Camargo, Peter Stormare. Local cinema: not showing locally. Day-out: none found.",
+    "notion": "https://app.notion.com/p/42fa78d29c858172bc85fa5bd119f6f6",
+    "trailer": "https://www.youtube.com/watch?v=c3WkhVLqKaI.",
+    "actors": "Josh Duhamel (Jack Guy), Greg Kinnear, María Elisa Camargo, Peter Stormare. Local cinema: not showing locally. Day-out: none found.",
+    "cinema": "not showing locally. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Better Call Saul",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/scenesvfph/status/2135626601245102280",
+    "where": "Streaming on Netflix (subscription) or buy on Amazon Video / Apple TV / Sky Store. No free options.",
+    "primeAccess": "Rent or buy",
+    "rent": "",
+    "buy": "£9.99 per season / £2.49 per episode (Amazon)",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/better-call-saul",
+    "primeUrl": "https://www.amazon.co.uk/Better-Call-Saul-Season-1/dp/B0B8JTYX88",
+    "appleUrl": "https://tv.apple.com/gb/show/better-call-saul/umc.cmc.z783dda5nkr23g1jj2kn8x22",
+    "otherLinks": "Netflix UK, Sky Store",
+    "notes": "Trailer: https://www.youtube.com/watch?v=HN4oydykJFc Actors: Bob Odenkirk (Jimmy/Saul), Jonathan Banks (Mike), Rhea Seehorn (Kim). Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: none found. New clip: S6E2 Carrot and Stick - Mike/Kim scenes.",
+    "notion": "https://app.notion.com/p/42fa78d29c858174bdc8da42c8e9ebb7",
+    "trailer": "https://www.youtube.com/watch?v=HN4oydykJFc",
+    "actors": "Bob Odenkirk (Jimmy/Saul), Jonathan Banks (Mike), Rhea Seehorn (Kim). Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers ",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: none found. New clip: S6E2 Carrot and Stick - Mike/Kim scen",
+    "dayOut": "none found. New clip: S6E2 Carrot and Stick - Mike/Kim scenes.",
+    "views": null
+  },
+  {
+    "title": "Tejas (2023)",
+    "type": "Film",
+    "ukArea": "",
+    "clipUrl": "https://youtube.com/shorts/4jQcTz5Xy8k",
+    "where": "Not available for streaming, rent or buy in the UK",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/movie/tejas",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=UN6ZNUgPsPk Actors: Kangana Ranaut, Anshul Chauhan, Varun Mitra. Local cinema: not showing. Day-out: none found.",
+    "notion": "https://app.notion.com/p/42fa78d29c858179975fff45c20c531f",
+    "trailer": "https://www.youtube.com/watch?v=UN6ZNUgPsPk",
+    "actors": "Kangana Ranaut, Anshul Chauhan, Varun Mitra. Local cinema: not showing. Day-out: none found.",
+    "cinema": "not showing. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Legion",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/its_uyi/status/2129632206113173728",
+    "where": "Streaming on Amazon Prime Video and Disney+ (subscription). Buy on Apple TV Store, Amazon Video, Sky Store. No free options in UK.",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "Starts at £12.99 / season or £1.99 / episode",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/legion",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B06VSL73DS",
+    "appleUrl": "https://tv.apple.com/gb/show/legion/umc.cmc.4s9q9q9q9q9q",
+    "otherLinks": "Disney+ UK, Sky Store",
+    "notes": "Trailer: https://www.youtube.com/watch?v=4SZ3rMMYBLY Actors: Dan Stevens (David Haller), Rachel Keller, Aubrey Plaza. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: none found. Clip: POV a man who can hear other people's thoughts from Legion.",
+    "notion": "https://app.notion.com/p/42fa78d29c8581a39dbee2117cca4f21",
+    "trailer": "https://www.youtube.com/watch?v=4SZ3rMMYBLY",
+    "actors": "Dan Stevens (David Haller), Rachel Keller, Aubrey Plaza. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: none found. Clip: POV a man who can hear other people's tho",
+    "dayOut": "none found. Clip: POV a man who can hear other people's thoughts from Legion.",
+    "views": null
+  },
+  {
+    "title": "The Blackout (2019)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/filmmatchapp/status/2129265285630943612",
+    "where": "Free with ads on Tubi UK; buy from £5.99 on Amazon Video, Apple TV, Sky Store. Not included with Prime.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "£5.99",
+    "watchUrl": "https://tubitv.com/movies/572750/the-blackout-invasion-earth",
+    "primeUrl": "https://www.amazon.co.uk/Blackout-Invasion-Earth-Egor-Baranov/dp/B0FWZ2TLBF",
+    "appleUrl": "https://tv.apple.com/gb/movie/the-blackout/umc.cmc.ccsav889rxv2qniyf0d6wak1",
+    "otherLinks": "https://www.justwatch.com/uk/movie/the-blackout-2019",
+    "notes": "Trailer: https://www.youtube.com/watch?v=BhV3b0P7XZw Actors: Aleksey Chadov, Pyotr Fyodorov, Svetlana Ivanova, Lukerya Ilyashenko Local cinema: not showing locally Day-out: none found Original title Avanpost (Russian sci-fi action thriller)",
+    "notion": "https://app.notion.com/p/42fa78d29c8581febf86c4d6633feae7",
+    "trailer": "https://www.youtube.com/watch?v=BhV3b0P7XZw",
+    "actors": "Aleksey Chadov, Pyotr Fyodorov, Svetlana Ivanova, Lukerya Ilyashenko Local cinema: not showing locally Day-out: none found Original title Avanpost (Ru",
+    "cinema": "not showing locally Day-out: none found Original title Avanpost (Russian sci-fi action thriller)",
+    "dayOut": "none found Original title Avanpost (Russian sci-fi action thriller)",
+    "views": null
+  },
+  {
+    "title": "Pay It Forward",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://youtube.com/shorts/6YxCot-pjvI",
+    "where": "Rent or buy on Amazon Prime Video, Apple TV, Sky Store, Rakuten TV. No free streaming options.",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£7.99",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0GPWNQN3Y",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0GPWNQN3Y",
+    "appleUrl": "https://tv.apple.com/gb/movie/pay-it-forward/umc.cmc.5n4qcysuw9gtm3r5s5tz5n6vy",
+    "otherLinks": "Sky Store, Rakuten TV",
+    "notes": "Trailer: https://www.youtube.com/watch?v=qfW0wCV9iFI Actors: Kevin Spacey, Helen Hunt, Haley Joel Osment. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20 miles of Greater London. Clip...",
+    "notion": "https://app.notion.com/p/42ea78d29c858180857eddbb8c53fc8b",
+    "trailer": "https://www.youtube.com/watch?v=qfW0wCV9iFI",
+    "actors": "Kevin Spacey, Helen Hunt, Haley Joel Osment. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: ",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London. Clip from Tale Talker YouTube Shorts re-edit.",
+    "views": null
+  },
+  {
+    "title": "Marshals (Y: Marshals)",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/eleganciab67732/status/2128711186787320243",
+    "where": "Paramount+ (subscription, ~£7.99/mo after trial) or buy season on Amazon Video / Apple TV Store from ~£8.99–£17.99. No free options. Via Paramount+ Amazon Channel or Apple TV channel.",
+    "primeAccess": "Not on Prime",
+    "rent": "N/A",
+    "buy": "From £8.99–£17.99 per season",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/marshals",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0FXXXXXXX",
+    "appleUrl": "https://tv.apple.com/gb",
+    "otherLinks": "Paramount+ UK",
+    "notes": "Trailer: https://www.youtube.com/watch?v=gpO5vEi8GFk Actors: Luke Grimes (Kayce Dutton), Logan Marshall-Green, Arielle Kebbel, Ash Santos, Tatanka Means. Yellowstone spin-off. Local cinema: Not currently showing in local cinemas (TV series, within 3 miles of Palmers Green N13 5LS). Day-out: No fixed...",
+    "notion": "https://app.notion.com/p/42da78d29c858128878ed389d9fd1887",
+    "trailer": "https://www.youtube.com/watch?v=gpO5vEi8GFk",
+    "actors": "Luke Grimes (Kayce Dutton), Logan Marshall-Green, Arielle Kebbel, Ash Santos, Tatanka Means. Yellowstone spin-off. Local cinema: Not currently showing",
+    "cinema": "Not currently showing in local cinemas (TV series, within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package foun",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Road House (2024)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/Tegadeyforyou/status/2128008290856473057",
+    "where": "Included with Amazon Prime Video UK. Buy from ~£8.99 on Prime/Apple.",
+    "primeAccess": "Included with Prime",
+    "rent": "N/A (included with Prime)",
+    "buy": "£8.99",
+    "watchUrl": "https://www.amazon.co.uk/Road-House-Doug-Liman/dp/B0FFNQBBSB",
+    "primeUrl": "https://www.amazon.co.uk/Road-House-Doug-Liman/dp/B0FFNQBBSB",
+    "appleUrl": "https://tv.apple.com/gb/movie/road-house/umc.cmc.2bc8p4o8floxwy0qq4f4e9op7",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/movie/road-house-2024",
+    "notes": "Trailer: https://www.youtube.com/watch?v=Y0ZsLudtfjI | Actors: Jake Gyllenhaal, Conor McGregor, Daniela Melchior | Local cinema: not showing locally | Day-out: none found | Mixed with Reacher clips in the X post",
+    "notion": "https://app.notion.com/p/42ba78d29c858125b135fcccf0dee80c",
+    "trailer": "https://www.youtube.com/watch?v=Y0ZsLudtfjI",
+    "actors": "Jake Gyllenhaal, Conor McGregor, Daniela Melchior",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "The Endgame (2022)",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/ICONICxvy/status/2136710373759963251",
+    "where": "UK: Buy on Amazon Video £11.99 season / £2.99 episode, Apple TV Store, Sky Store. No free streaming. Not on Prime.",
+    "primeAccess": "Not on Prime",
+    "rent": "N/A",
+    "buy": "£11.99 season / £2.99 episode",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/the-endgame",
+    "primeUrl": "https://www.amazon.co.uk/The-Endgame-Season-1/dp/B0DTKT18XB",
+    "appleUrl": "https://tv.apple.com/gb",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/tv-series/the-endgame",
+    "notes": "Trailer: https://www.youtube.com/watch?v=m_WBFJaRZqk Actors: Morena Baccarin, Ryan Michelle Bathé Local cinema: not showing locally Day-out: none found. Updated with new X clip 27 Dec 2026.",
+    "notion": "https://app.notion.com/p/42ba78d29c85816698bbd049048ff5f7",
+    "trailer": "https://www.youtube.com/watch?v=m_WBFJaRZqk",
+    "actors": "Morena Baccarin, Ryan Michelle Bathé Local cinema: not showing locally Day-out: none found. Updated with new X clip 27 Dec 2026.",
+    "cinema": "not showing locally Day-out: none found. Updated with new X clip 27 Dec 2026.",
+    "dayOut": "none found. Updated with new X clip 27 Dec 2026.",
+    "views": null
+  },
+  {
+    "title": "The Old Guard (2020)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/flixtardX/status/2127823280216088581",
+    "where": "Netflix UK (subscription £7.99/mo with ads or higher). Not on Prime or Apple TV. No free options.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/81038963",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.netflix.com/gb/title/81038963",
+    "notes": "Trailer: https://www.youtube.com/watch?v=aK-X2d0lJ_s | Actors: Charlize Theron, KiKi Layne, Matthias Schoenaerts, Marwan Kenzari, Luca Marinelli | Local cinema: not showing locally | Day-out: none found",
+    "notion": "https://app.notion.com/p/42aa78d29c8581608ad1f6b9ea6d5a5a",
+    "trailer": "https://www.youtube.com/watch?v=aK-X2d0lJ_s",
+    "actors": "Charlize Theron, KiKi Layne, Matthias Schoenaerts, Marwan Kenzari, Luca Marinelli",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "Citadel",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/Real_jaeflex/status/2127799582705004733",
+    "where": "Included with Prime Video UK; free with ads on ITVX (season 1)",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0B8TQ6SCR",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0B8TQ6SCR",
+    "appleUrl": "",
+    "otherLinks": "ITVX free with ads: https://www.itv.com/watch/citadel/10a1234 (season 1); Season 2 Prime only",
+    "notes": "Trailer: https://www.youtube.com/watch?v=FZHRt4V-Jzo Actors: Richard Madden (Mason Kane), Priyanka Chopra Jonas (Nadia Sinh), Stanley Tucci. Local cinema: not showing. Day-out: none found. From X clip of elite agent Mason / submarine Pacific.",
+    "notion": "https://app.notion.com/p/429a78d29c85815ba0fad9b360b7d894",
+    "trailer": "https://www.youtube.com/watch?v=FZHRt4V-Jzo",
+    "actors": "Richard Madden (Mason Kane), Priyanka Chopra Jonas (Nadia Sinh), Stanley Tucci. Local cinema: not showing. Day-out: none found. From X clip of elite a",
+    "cinema": "not showing. Day-out: none found. From X clip of elite agent Mason / submarine Pacific.",
+    "dayOut": "none found. From X clip of elite agent Mason / submarine Pacific.",
+    "views": null
+  },
+  {
+    "title": "Drive Angry (2011)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://youtube.com/shorts/OoGRpSV3e4k?si=lstQAPq5MKsI5rAL",
+    "where": "Free with ads on Rakuten TV; rent/buy on Amazon Prime Video and Apple TV",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£6.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/drive-angry",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0FTR5PS8X",
+    "appleUrl": "https://tv.apple.com/gb/movie/drive-angry/umc.cmc.43g1397yifojlbksbl362ptai",
+    "otherLinks": "Rakuten TV (free with ads); Lionsgate+ via Amazon Channel",
+    "notes": "Trailer: https://www.youtube.com/watch?v=jouaan70m4c | Actors: Nicolas Cage, Amber Heard | Local cinema: not showing locally | Day-out: none found",
+    "notion": "https://app.notion.com/p/429a78d29c8581a5a4fcd16c2b429b49",
+    "trailer": "https://www.youtube.com/watch?v=jouaan70m4c",
+    "actors": "Nicolas Cage, Amber Heard",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "A Friend of Dorothy",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://youtube.com/shorts/QFg_U3GdWB4",
+    "where": "Streaming on Disney+ UK. Not on Prime or Apple TV.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/movie/a-friend-of-dorothy-0",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Disney+ UK",
+    "notes": "Trailer: https://www.youtube.com/watch?v=v_hafSoyz_8 Actors: Miriam Margolyes, Alistair Nwachukwu, Stephen Fry. Local cinema: not showing within 3 miles of Palmers Green. Day-out: none found.",
+    "notion": "https://app.notion.com/p/429a78d29c8581e7bdc1d15853e597fb",
+    "trailer": "https://www.youtube.com/watch?v=v_hafSoyz_8",
+    "actors": "Miriam Margolyes, Alistair Nwachukwu, Stephen Fry. Local cinema: not showing within 3 miles of Palmers Green. Day-out: none found.",
+    "cinema": "not showing within 3 miles of Palmers Green. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Hyena Road (2015)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/A3MOVIE/status/2126572890405413011",
+    "where": "Included with Prime; free with ads on Rakuten TV / Plex; rent from £2.49; buy from £4.99 on Apple / Amazon",
+    "primeAccess": "Included with Prime",
+    "rent": "£2.49",
+    "buy": "£4.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/hyena-road",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0DDKQRM2G",
+    "appleUrl": "https://tv.apple.com/gb",
+    "otherLinks": "Rakuten TV free with ads; Plex free with ads; Sky Store",
+    "notes": "Trailer: https://www.youtube.com/watch?v=b8VzcYpgbGs | Actors: Rossif Sutherland, Paul Gross, Clark Johnson | Local cinema: not showing locally | Day-out: none found",
+    "notion": "https://app.notion.com/p/427a78d29c8581a59f63f342d942d521",
+    "trailer": "https://www.youtube.com/watch?v=b8VzcYpgbGs",
+    "actors": "Rossif Sutherland, Paul Gross, Clark Johnson",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "Special Forces (2011)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/jellydeyforyou/status/2126020663622455699",
+    "where": "UK: Rent from £2.49 Prime Video / buy from £4.99 Apple TV. Not included with Prime or Apple TV. Not free elsewhere.",
+    "primeAccess": "Rent or buy",
+    "rent": "£2.49",
+    "buy": "£4.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/special-forces",
+    "primeUrl": "https://www.amazon.co.uk/Special-Forces-Stephane-Rybojad/dp/B0H5SJ476W",
+    "appleUrl": "https://tv.apple.com/gb/movie/special-forces/umc.cmc.xxx",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/movie/special-forces",
+    "notes": "Trailer: https://www.youtube.com/watch?v=Ke3ZSQe8SiM Actors: Diane Kruger, Djimon Hounsou. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "notion": "https://app.notion.com/p/425a78d29c858134a314c335bd0a582f",
+    "trailer": "https://www.youtube.com/watch?v=Ke3ZSQe8SiM",
+    "actors": "Diane Kruger, Djimon Hounsou. Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price ",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). Day-out: No fixed-price day-out / multi-film package found within 20",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Tears of the Sun (2003)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/gkingsventures/status/2125593945937686967",
+    "where": "Streaming on Sony Pictures Core Amazon Channel. Rent from £3.49 or buy from £5.99-£7.99 on Amazon Video, Apple TV Store, Sky Store, Rakuten TV. No free options. Not included with Apple TV or Prime.",
+    "primeAccess": "Rent or buy",
+    "rent": "from £3.49 (Amazon/Apple)",
+    "buy": "from £5.99-£7.99 (Amazon/Apple)",
+    "watchUrl": "https://www.justwatch.com/uk/movie/tears-of-the-sun",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0CGK3BCRS",
+    "appleUrl": "https://tv.apple.com/gb/movie/tears-of-the-sun/umc.cmc.3d8z0x0x0x0",
+    "otherLinks": "https://www.justwatch.com/uk/movie/tears-of-the-sun",
+    "notes": "Trailer: https://www.youtube.com/watch?v=INW4f3yyeZg Actors: Bruce Willis, Monica Bellucci, Cole Hauser. Local cinema: not showing locally. Day-out: none found. Directed by Antoine Fuqua. Navy SEAL rescue in Nigeria.",
+    "notion": "https://app.notion.com/p/424a78d29c8581c381ccce4bb88ba5a6",
+    "trailer": "https://www.youtube.com/watch?v=INW4f3yyeZg",
+    "actors": "Bruce Willis, Monica Bellucci, Cole Hauser. Local cinema: not showing locally. Day-out: none found. Directed by Antoine Fuqua. Navy SEAL rescue in Nig",
+    "cinema": "not showing locally. Day-out: none found. Directed by Antoine Fuqua. Navy SEAL rescue in Nigeria.",
+    "dayOut": "none found. Directed by Antoine Fuqua. Navy SEAL rescue in Nigeria.",
+    "views": null
+  },
+  {
+    "title": "Rebel Moon - Part One: A Child of Fire (2023)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/flixtardX/status/2125641223620956623",
+    "where": "Streaming on Netflix UK (Standard with Ads or full). No free streaming options. Not included with Prime or Apple TV.",
+    "primeAccess": "Not on Prime",
+    "rent": "unavailable",
+    "buy": "unavailable",
+    "watchUrl": "https://www.netflix.com/gb/title/81464239",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.justwatch.com/uk/movie/rebel-moon",
+    "notes": "Trailer: https://www.youtube.com/watch?v=fhr3MzT6exg Actors: Sofia Boutella (Kora), Djimon Hounsou, Ed Skrein, Charlie Hunnam, Anthony Hopkins. Local cinema: not showing locally. Day-out: none found. Netflix exclusive.",
+    "notion": "https://app.notion.com/p/423a78d29c8581789b5fd8205e4b1f45",
+    "trailer": "https://www.youtube.com/watch?v=fhr3MzT6exg",
+    "actors": "Sofia Boutella (Kora), Djimon Hounsou, Ed Skrein, Charlie Hunnam, Anthony Hopkins. Local cinema: not showing locally. Day-out: none found. Netflix exc",
+    "cinema": "not showing locally. Day-out: none found. Netflix exclusive.",
+    "dayOut": "none found. Netflix exclusive.",
+    "views": null
+  },
+  {
+    "title": "Falling Skies (2011)",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/1cinematiczone/status/2125546790351175719",
+    "where": "Streaming on Netflix UK (Standard with Ads or full). Buy on Amazon Video (~£11.99/season HD) or Apple TV Store. No free options. Not included with Prime.",
+    "primeAccess": "Rent or buy",
+    "rent": "unavailable",
+    "buy": "from £11.99 / season HD (Amazon)",
+    "watchUrl": "https://www.justwatch.com/uk/tv-series/falling-skies",
+    "primeUrl": "https://www.amazon.co.uk/Falling-Skies-Season-1/dp/B00IC6R5Q6",
+    "appleUrl": "https://tv.apple.com/gb/show/falling-skies/umc.cmc.20d1dqalldkqqy72r96cmpe93",
+    "otherLinks": "https://www.netflix.com/gb/title/70181814",
+    "notes": "Trailer: https://www.youtube.com/watch?v=SjroVVhe8G0 Actors: Noah Wyle (Tom Mason), Moon Bloodgood, Will Patton. Local cinema: not showing locally. Day-out: none found. 5 seasons, alien invasion post-apocalypse.",
+    "notion": "https://app.notion.com/p/423a78d29c858184af85d8e40cb7b282",
+    "trailer": "https://www.youtube.com/watch?v=SjroVVhe8G0",
+    "actors": "Noah Wyle (Tom Mason), Moon Bloodgood, Will Patton. Local cinema: not showing locally. Day-out: none found. 5 seasons, alien invasion post-apocalypse.",
+    "cinema": "not showing locally. Day-out: none found. 5 seasons, alien invasion post-apocalypse.",
+    "dayOut": "none found. 5 seasons, alien invasion post-apocalypse.",
+    "views": null
+  },
+  {
+    "title": "V (2009)",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Real_jaeflex/status/2125465756531888602",
+    "where": "Buy on Apple TV Store from £9.99/season or Amazon Video from £14.99/season HD. No free streaming options in UK.",
+    "primeAccess": "Rent or buy",
+    "rent": "unavailable",
+    "buy": "from £9.99 / season (Apple TV)",
+    "watchUrl": "https://tv.apple.com/gb/show/v/umc.cmc.6gl26cm39n9xg6r2sd565mte8",
+    "primeUrl": "https://www.amazon.co.uk/V-Season-1/dp/B00ET0ITX2",
+    "appleUrl": "https://tv.apple.com/gb/show/v/umc.cmc.6gl26cm39n9xg6r2sd565mte8",
+    "otherLinks": "https://www.justwatch.com/uk/tv-series/v",
+    "notes": "Trailer: https://www.youtube.com/watch?v=YhtkV5622Yo Actors: Elizabeth Mitchell (Erica Evans), Morena Baccarin (Anna). Local cinema: not showing locally. Day-out: none found.",
+    "notion": "https://app.notion.com/p/423a78d29c8581b1a3e8c001ce91878a",
+    "trailer": "https://www.youtube.com/watch?v=YhtkV5622Yo",
+    "actors": "Elizabeth Mitchell (Erica Evans), Morena Baccarin (Anna). Local cinema: not showing locally. Day-out: none found.",
+    "cinema": "not showing locally. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Last Bullet (2025) / Lost Bullet 3 / Balle Perdue 3",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/TvFantasti6073/status/2124916696217428220",
+    "where": "Netflix UK subscription",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/title/81701729",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "Netflix: https://www.netflix.com/title/81701729",
+    "notes": "Trailer: https://www.youtube.com/watch?v=r2u9GifyDg0 | Actors: Alban Lenoir, Nicolas Duvauchelle, Stéfi Celma | Local cinema: not showing locally | Day-out: none found",
+    "notion": "https://app.notion.com/p/422a78d29c85810da62ce4290743c4d0",
+    "trailer": "https://www.youtube.com/watch?v=r2u9GifyDg0",
+    "actors": "Alban Lenoir, Nicolas Duvauchelle, Stéfi Celma",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "The Terminal List",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/PrimeVideo/status/2124910932790858078",
+    "where": "Included with Amazon Prime Video UK (Prime Video original). Season 2 available.",
+    "primeAccess": "Included with Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.amazon.co.uk/gp/video/detail/B0HCLZ6YZM",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0HCLZ6YZM",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=sGmhziz9MoE (Season 2 official). Actors: Chris Pratt, Constance Wu, Taylor Kitsch. Local cinema: not showing locally. Day-out: none found.",
+    "notion": "https://app.notion.com/p/422a78d29c858116b402d6e29d494671",
+    "trailer": "https://www.youtube.com/watch?v=sGmhziz9MoE",
+    "actors": "Chris Pratt, Constance Wu, Taylor Kitsch. Local cinema: not showing locally. Day-out: none found.",
+    "cinema": "not showing locally. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "A Good Day to Die Hard (2013)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/_bobo_yii_sha/status/2133840897968119954",
+    "where": "Included with Amazon Prime Video (and with ads). Free with ads on ITVX. Also on Disney+. Rent £3.49 / buy from £4.99 on Apple TV / Prime.",
+    "primeAccess": "Included with Prime",
+    "rent": "£3.49",
+    "buy": "£9.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/a-good-day-to-die-hard",
+    "primeUrl": "https://www.amazon.co.uk/Good-Day-Die-Hard/dp/B0C5F3VN5V",
+    "appleUrl": "https://tv.apple.com/gb/movie/a-good-day-to-die-hard/umc.cmc.4xls6s5gfod55y8c4uqh3tuh7",
+    "otherLinks": "ITVX free with ads; Disney+",
+    "notes": "Trailer: https://www.youtube.com/watch?v=5SQ0IzY0YrY Actors: Bruce Willis, Jai Courtney. Local cinema: not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "notion": "https://app.notion.com/p/422a78d29c8581559f30de7c2c0c2bc7",
+    "trailer": "https://www.youtube.com/watch?v=5SQ0IzY0YrY",
+    "actors": "Bruce Willis, Jai Courtney. Local cinema: not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "cinema": "not showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "The Samaritan (2012) / Fury",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/iflilian94/status/2124725881201398044",
+    "where": "",
+    "primeAccess": "",
+    "rent": "£0.99+",
+    "buy": "£3.99+",
+    "watchUrl": "https://www.justwatch.com/uk/movie/the-samaritan",
+    "primeUrl": "https://www.amazon.co.uk/Fury-Samuel-L-Jackson/dp/B00FXLGTWO",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Clip from X post by @iflilian94 identifying it as The Samaritan/Fury. 2012 Canadian crime drama directed by David Weaver, starring Samuel L. Jackson as Foley (released as Fury in the UK). UK: rent/buy on Amazon Video and Apple TV (from £0.99 rent). Trailer: https://www.youtube.com/watch?v=pqALKieOKK...",
+    "notion": "https://app.notion.com/p/422a78d29c858164aa3cfa1fb3abd7f0",
+    "trailer": "https://www.youtube.com/watch?v=pqALKieOKKo.",
+    "actors": "",
+    "cinema": "not showing. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "The Wandering Earth (2019)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/filmmatchapp/status/2125132423646101710",
+    "where": "Not currently available to stream, rent or buy in the UK (left Netflix ~2-3 Oct 2026). Available in some other countries on Netflix/wavve.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.justwatch.com/uk/movie/the-wandering-earth",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=0TDII5IkI3Y. Chinese sci-fi by Frant Gwo based on Liu Cixin. Earth engines thrusters to escape dying sun; near-Jupiter crisis. Actors: Wu Jing, Qu Chuxiao, Ng Man-tat. No local cinema. Netflix was primary but expired.",
+    "notion": "https://app.notion.com/p/422a78d29c8581a1879cd27f8c1afe33",
+    "trailer": "https://www.youtube.com/watch?v=0TDII5IkI3Y.",
+    "actors": "Wu Jing, Qu Chuxiao, Ng Man-tat. No local cinema. Netflix was primary but expired.",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  },
+  {
+    "title": "Queen Transmigrates as Schoolteacher (2026)",
+    "type": "Drama",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/JungleRockan/status/2125183755123830822",
+    "where": "Free full compilation on YouTube (Sweet Pie Drama). Not on Prime/Apple/Netflix UK.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.youtube.com/watch?v=U8rvMSELo4o",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.youtube.com/watch?v=U8rvMSELo4o",
+    "notes": "Trailer/full: https://www.youtube.com/watch?v=U8rvMSELo4o. Chinese short drama. Legendary female general/princess transmigrates as modern schoolteacher and tames troublemaker tycoon students using archery and past skills. Local cinema: not showing within 3 miles of Palmers Green. Day-out: none found...",
+    "notion": "https://app.notion.com/p/422a78d29c8581aa9e1eeeca47f9bc53",
+    "trailer": "",
+    "actors": "",
+    "cinema": "not showing within 3 miles of Palmers Green. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "A History of Violence (2005)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Dhavidote/status/2124723941277377016",
+    "where": "Rent on Apple TV £3.49; Buy on Amazon/Apple £7.99. Not included with Prime.",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£7.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/a-history-of-violence",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0GDCN1L4T",
+    "appleUrl": "https://tv.apple.com/gb",
+    "otherLinks": "JustWatch: https://www.justwatch.com/uk/movie/a-history-of-violence",
+    "notes": "Trailer: https://www.youtube.com/watch?v=Wi-cPZWWtkY | Actors: Viggo Mortensen, Maria Bello, Ed Harris, William Hurt | Local cinema: not showing locally | Day-out: none found",
+    "notion": "https://app.notion.com/p/422a78d29c8581ccb08be750698e8e46",
+    "trailer": "https://www.youtube.com/watch?v=Wi-cPZWWtkY",
+    "actors": "Viggo Mortensen, Maria Bello, Ed Harris, William Hurt",
+    "cinema": "not showing locally",
+    "dayOut": "none found",
+    "views": null
+  },
+  {
+    "title": "Trouble Man (2025)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/ShegunTweets/status/2124867958983782893",
+    "where": "Included with Amazon Prime Video. Rent ~£4.99 / buy £12.99 on Prime / Apple TV.",
+    "primeAccess": "Included with Prime",
+    "rent": "£4.99",
+    "buy": "£12.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/trouble-man-2025",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0FFKT7MXM",
+    "appleUrl": "https://tv.apple.com/gb/movie/trouble-man/umc.cmc.16sd0rgvnt02clz10dh6b6yp4",
+    "otherLinks": "",
+    "notes": "Trailer: https://www.youtube.com/watch?v=ah6lrXkAwFY Actors: Michael Jai White, Method Man, La La Anthony. Local cinema: not showing. Day-out: none found.",
+    "notion": "https://app.notion.com/p/422a78d29c8581dea04afa8e53293a01",
+    "trailer": "https://www.youtube.com/watch?v=ah6lrXkAwFY",
+    "actors": "Michael Jai White, Method Man, La La Anthony. Local cinema: not showing. Day-out: none found.",
+    "cinema": "not showing. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "She Rides Shotgun (2025)",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/suleonibo1/status/2125112210112262201",
+    "where": "Included with Amazon Prime Video UK. No free options outside subscription. Rent/buy prices unavailable/not confirmed on other platforms.",
+    "primeAccess": "Included with Prime",
+    "rent": "unavailable",
+    "buy": "unavailable",
+    "watchUrl": "https://www.amazon.co.uk/She-Rides-Shotgun-Nick-Rowland/dp/B0FXPDHXKL",
+    "primeUrl": "https://www.amazon.co.uk/She-Rides-Shotgun-Nick-Rowland/dp/B0FXPDHXKL",
+    "appleUrl": "URL not stated",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/movie/she-rides-shotgun",
+    "notes": "Trailer: https://www.youtube.com/watch?v=U9OkHjOnQPg | Actors: Taron Egerton, Ana Sophia Heger | Local cinema: Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS). | Day-out: No fixed-price day-out / multi-film package found within 20 miles of Greater London. | Clip from...",
+    "notion": "https://app.notion.com/p/422a78d29c8581ec9c4df7e4dfc2cb63",
+    "trailer": "https://www.youtube.com/watch?v=U9OkHjOnQPg",
+    "actors": "Taron Egerton, Ana Sophia Heger",
+    "cinema": "Not currently showing in local cinemas (within 3 miles of Palmers Green N13 5LS).",
+    "dayOut": "No fixed-price day-out / multi-film package found within 20 miles of Greater London.",
+    "views": null
+  },
+  {
+    "title": "Places in the Heart",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://youtube.com/shorts/vhEsiNg98DI",
+    "where": "UK: Rent £3.49 / Buy £7.99 on Prime Video. Also rent/buy on Apple TV Store and Sky Store. Not free.",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£7.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/places-in-the-heart",
+    "primeUrl": "https://www.amazon.co.uk/gp/video/detail/B0FC5V9TQY",
+    "appleUrl": "",
+    "otherLinks": "https://www.justwatch.com/uk/movie/places-in-the-heart",
+    "notes": "Trailer: https://www.youtube.com/watch?v=PzCPWZbsN2E Actors: Sally Field as Edna Spalding, Danny Glover as Moze, John Malkovich as Mr. Will",
+    "notion": "https://app.notion.com/p/421a78d29c85817ebef4d82201fa5d65",
+    "trailer": "https://www.youtube.com/watch?v=PzCPWZbsN2E",
+    "actors": "Sally Field as Edna Spalding, Danny Glover as Moze, John Malkovich as Mr. Will",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  },
+  {
+    "title": "Neuromancer",
+    "type": "Show",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/MarioNawfal/status/2133766706271265066",
+    "where": "Apple TV (included with subscription) from 22 Jan 2027. Not on Prime or other UK services yet.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://tv.apple.com/gb/show/neuromancer/umc.cmc.ym2z4w07kwsi1wywwxtyckr",
+    "primeUrl": "",
+    "appleUrl": "https://tv.apple.com/gb/show/neuromancer/umc.cmc.ym2z4w07kwsi1wywwxtyckr",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/tv-series/neuromancer",
+    "notes": "Trailer: https://www.youtube.com/watch?v=jH0_d4i72WQ Actors: Callum Turner as Case, Briana Middleton as Molly, Mark Strong as Armitage, Peter Sarsgaard. Premiere 22 Jan 2027 on Apple TV. Local cinema: not showing locally. Day-out: none found.",
+    "notion": "https://app.notion.com/p/420a78d29c8581a8ab50dba69d932d33",
+    "trailer": "https://www.youtube.com/watch?v=jH0_d4i72WQ",
+    "actors": "Callum Turner as Case, Briana Middleton as Molly, Mark Strong as Armitage, Peter Sarsgaard. Premiere 22 Jan 2027 on Apple TV. Local cinema: not showin",
+    "cinema": "not showing locally. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Seven Snipers (2026)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/toyixay/status/2124069415192793172",
+    "where": "UK: streaming on Now TV Cinema (paid). Not included with Prime. Rent/buy prices unconfirmed this session. No free UK stream.",
+    "primeAccess": "Not on Prime",
+    "rent": "unavailable",
+    "buy": "unavailable",
+    "watchUrl": "https://www.nowtv.com/watch/seven-snipers/A5EK6sKrAayeNm4omFPXo",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.justwatch.com/uk/movie/seven-snipers",
+    "notes": "Trailer: https://www.youtube.com/watch?v=sda0RNcTCD8 Actors: Radha Mitchell as Kris Hendricks / Voodoo Child, Tim Roth as The Dragon. Rural Australian ranch sniper confrontation scenes from the X compilation clip.",
+    "notion": "https://app.notion.com/p/41fa78d29c858100a9a6c3435c9e85f6",
+    "trailer": "https://www.youtube.com/watch?v=sda0RNcTCD8",
+    "actors": "Radha Mitchell as Kris Hendricks / Voodoo Child, Tim Roth as The Dragon. Rural Australian ranch sniper confrontation scenes from the X compilation cli",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  },
+  {
+    "title": "Seven Snipers (2026)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/toyixay/status/2124069415192793172",
+    "where": "NOW TV Cinema (Sky Cinema) subscription in UK. Not free on Prime or Apple TV. Trailer available.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.nowtv.com/watch/seven-snipers/A5EK6sKrAayeNm4omFPXo",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.nowtv.com/watch/seven-snipers/A5EK6sKrAayeNm4omFPXo",
+    "notes": "Trailer: https://www.youtube.com/watch?v=-r-HtsJPgto Actors: Radha Mitchell as Kris Hendricks, Tim Roth as The Dragon. Australian action-thriller about retired sniper protecting daughter from past warlord.",
+    "notion": "https://app.notion.com/p/41fa78d29c858172847ae4f77bf09da6",
+    "trailer": "https://www.youtube.com/watch?v=-r-HtsJPgto",
+    "actors": "Radha Mitchell as Kris Hendricks, Tim Roth as The Dragon. Australian action-thriller about retired sniper protecting daughter from past warlord.",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  },
+  {
+    "title": "Dog (2022)",
+    "type": "Film",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/Mrr_Scene/status/2123927548560097542",
+    "where": "UK: streaming on Channel 4 Plus. Rent from £3.49 / buy from £6.99 on Apple TV, Amazon Video, Rakuten TV. Not included with Prime. No confirmed free UK stream this session.",
+    "primeAccess": "Not on Prime",
+    "rent": "£3.49",
+    "buy": "£6.99",
+    "watchUrl": "https://www.justwatch.com/uk/movie/dog-2022",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "https://www.justwatch.com/uk/movie/dog-2022",
+    "notes": "Trailer: https://www.youtube.com/watch?v=V4tAtp-TyzQ Actors: Channing Tatum as Jackson Briggs (former Army Ranger), Lulu the Belgian Malinois military working dog. Clip shows bonding scene with the dog.",
+    "notion": "https://app.notion.com/p/41fa78d29c858194bcecf0951158ae02",
+    "trailer": "https://www.youtube.com/watch?v=V4tAtp-TyzQ",
+    "actors": "Channing Tatum as Jackson Briggs (former Army Ranger), Lulu the Belgian Malinois military working dog. Clip shows bonding scene with the dog.",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  },
+  {
+    "title": "3 Body Problem",
+    "type": "Show",
+    "ukArea": "Paid",
+    "clipUrl": "https://x.com/SweetWineT/status/2133770763589058956",
+    "where": "Netflix UK — Season 1 available now; Season 2 arrives 14 January 2027. Not on Prime or Apple TV.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://www.netflix.com/gb/title/81024821",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "JustWatch UK: https://www.justwatch.com/uk/tv-series/3-body-problem",
+    "notes": "Trailer: https://www.youtube.com/watch?v=SdvzhCL7vIA (S1) / https://www.youtube.com/watch?v=KInfw7kCPkc (S2 teaser). Actors: Jess Hong as Jin Cheng, Benedict Wong as Da Shi, Rosalind Chao / Zine Tseng as Ye Wenjie. Local cinema: not currently showing within 3 miles of Palmers Green N13 5LS. Day-out:...",
+    "notion": "https://app.notion.com/p/41fa78d29c858195b537ddf410312e09",
+    "trailer": "https://www.youtube.com/watch?v=SdvzhCL7vIA",
+    "actors": "Jess Hong as Jin Cheng, Benedict Wong as Da Shi, Rosalind Chao / Zine Tseng as Ye Wenjie. Local cinema: not currently showing within 3 miles of Palmer",
+    "cinema": "not currently showing within 3 miles of Palmers Green N13 5LS. Day-out: none found.",
+    "dayOut": "none found.",
+    "views": null
+  },
+  {
+    "title": "Kraken (2025)",
+    "type": "Film",
+    "ukArea": "",
+    "clipUrl": "https://youtube.com/shorts/zHe7OXuMfbM",
+    "where": "Not currently available to stream, rent or buy in the UK (Filmoria/JustWatch Nov 2026). Available in Russia on Okko and Premier.",
+    "primeAccess": "Not on Prime",
+    "rent": "",
+    "buy": "",
+    "watchUrl": "https://en.wikipedia.org/wiki/Kraken_(2025_film)",
+    "primeUrl": "",
+    "appleUrl": "",
+    "otherLinks": "",
+    "notes": "Russian sci-fi monster film. Nuclear sub vs giant Kraken in Greenland Sea. Actors: Alexander Petrov as Viktor Voronin, Viktor Dobronravov as Alexander Voronin. Trailer: https://www.youtube.com/watch?v=vuWiJCnIc6Y . Clip is a recap short of the whale/sub/monster scene.",
+    "notion": "https://app.notion.com/p/41fa78d29c8581a294afc67c5cc0d79a",
+    "trailer": "https://www.youtube.com/watch?v=vuWiJCnIc6Y",
+    "actors": "Alexander Petrov as Viktor Voronin, Viktor Dobronravov as Alexander Voronin. Trailer: https://www.youtube.com/watch?v=vuWiJCnIc6Y . Clip is a recap sh",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  },
+  {
+    "title": "2 Guns",
+    "type": "Film",
+    "ukArea": "Free",
+    "clipUrl": "https://x.com/Moviesca3/status/2121294968488665410",
+    "where": "Free with ads on ITVX; rent £3.49 / buy £5.99 on Apple TV and Amazon",
+    "primeAccess": "Rent or buy",
+    "rent": "£3.49",
+    "buy": "£5.99",
+    "watchUrl": "https://www.itv.com/watch/2-guns/10a6492a0001B",
+    "primeUrl": "https://www.amazon.co.uk/2-Guns-Baltasar-Kormakur/dp/B0B8SRSBZY",
+    "appleUrl": "https://tv.apple.com/gb/movie/2-guns/umc.cmc.765yuh8u1qtpvq53n89trzykt",
+    "otherLinks": "https://www.itv.com/watch/2-guns/10a6492a0001B",
+    "notes": "Trailer: https://www.youtube.com/watch?v=Yz1z3cRoQNk. Actors: Denzel Washington as Robert 'Bobby' Trench, Mark Wahlberg as Michael 'Stig' Stigman.",
+    "notion": "https://app.notion.com/p/418a78d29c8581358b8adffdb892e213",
+    "trailer": "https://www.youtube.com/watch?v=Yz1z3cRoQNk.",
+    "actors": "Denzel Washington as Robert 'Bobby' Trench, Mark Wahlberg as Michael 'Stig' Stigman.",
+    "cinema": "",
+    "dayOut": "",
+    "views": null
+  }
+];
+
+
+
+
+function showThanks() {
+  thanks.classList.add('show');
+  clearTimeout(thanksTimer);
+  thanksTimer = setTimeout(() => thanks.classList.remove('show'), 1800);
+}
+
+function updateStats() {
+  const q = jobs.filter(j => j.status === 'queued').length;
+  const w = jobs.filter(j => j.status === 'working').length;
+  const d = jobs.filter(j => j.status === 'done' || j.status === 'error').length;
+  document.getElementById('countQueued').textContent = `Queued: ${q}`;
+  document.getElementById('countWorking').textContent = `Working: ${w}`;
+  document.getElementById('countDone').textContent = `Done: ${d}`;
+}
+
+function addLink(raw) {
+  const url = raw.trim();
+  if (!url) return;
+  const id = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+  const job = {
+    id, url, status: 'queued', title: null, ukArea: null,
+    freeLinks: [], paidLinks: [], details: {}, views: null,
+    addedAt: new Date().toISOString()
+  };
+  jobs.unshift(job);
+  render();
+  showThanks();
+  processJob(job);
+}
+
+function normalizeUrl(u) {
+  try {
+    const url = new URL(u.startsWith('http') ? u : 'https://' + u);
+    // Keep only host + pathname, strip query/hash and trailing slash
+    return (url.hostname + url.pathname).replace(/\/$/, '').toLowerCase();
+  } catch {
+    return (u || '').split('?')[0].replace(/\/$/, '').toLowerCase();
+  }
+}
+
+function findFilmByUrl(rawUrl) {
+  const norm = normalizeUrl(rawUrl);
+  if (!norm) return null;
+  return REAL_FILMS.find(f => {
+    if (!f.clipUrl) return false;
+    return normalizeUrl(f.clipUrl) === norm;
+  }) || null;
+}
+
+function applyFilmData(job, film) {
+  job.status = 'done';
+  job.stage = 'Done';
+  job.title = film.title;
+  job.ukArea = film.ukArea;
+  job.views = film.views;
+  const watchHref = film.watchUrl || film.primeUrl || film.notion;
+  const watchLabel = film.ukArea === 'Free' ? (film.primeAccess || 'Free') : (film.where ? film.where.split('.')[0] : 'Paid');
+  job.freeLinks = film.ukArea === 'Free' ? [{ label: watchLabel, href: watchHref }] : [];
+  job.paidLinks = film.ukArea === 'Paid' ? [{ label: watchLabel, href: watchHref }] : [];
+  job.details = {
+    type: film.type,
+    notes: film.notes,
+    notion: film.notion,
+    where: film.where,
+    rent: film.rent,
+    buy: film.buy,
+    primeAccess: film.primeAccess,
+    watchUrl: watchHref,
+    primeUrl: film.primeUrl,
+    appleUrl: film.appleUrl,
+    trailer: film.trailer,
+    actors: film.actors,
+    cinema: film.cinema,
+    dayOut: film.dayOut,
+    otherLinks: film.otherLinks,
+    trailer: film.trailer,
+    actors: film.actors,
+    cinema: film.cinema,
+    dayOut: film.dayOut,
+    otherLinks: film.otherLinks
+  };
+}
+
+function processJob(job) {
+  job.status = 'working';
+  job.stage = 'Looking up film…';
+  render();
+
+  const match = findFilmByUrl(job.url);
+  if (match) {
+    setTimeout(() => { applyFilmData(job, match); render(); }, 300);
+    return;
+  }
+
+  job.stage = 'Calling backend…';
+  render();
+  fetch('/api/process', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: job.url })
+  })
+  .then(r => r.json())
+  .then(data => {
+    job.status = 'done';
+    job.stage = data.guessedTitle ? 'Extracted from page' : 'Partial';
+    job.title = data.guessedTitle || (data.caption ? data.caption.slice(0, 90) : 'Processed');
+    job.details = {
+      notes: data.message || data.notes || '',
+      where: data.caption || '',
+      caption: data.caption || ''
+    };
+    if (data.error) job.details.notes = (data.error + ' — ' + (data.message || '')).slice(0, 400);
+    render();
+  })
+  .catch(err => {
+    job.status = 'done';
+    job.stage = 'Backend error';
+    job.title = 'Could not process';
+    job.details = { notes: String(err) };
+    render();
+  });
+}
+
+function loadFromNotion() {
+  jobs = REAL_FILMS.map((f, i) => {
+    const job = {
+      id: 'notion-' + i + '-' + Date.now(),
+      url: f.clipUrl || f.notion,
+      status: 'done',
+      title: f.title,
+      ukArea: f.ukArea,
+      freeLinks: [],
+      paidLinks: [],
+      details: {},
+      views: f.views,
+      addedAt: new Date().toISOString()
+    };
+    applyFilmData(job, f);
+    return job;
+  });
+  render();
+  showThanks();
+}
+
+function render() {
+  updateStats();
+  queueEl.innerHTML = jobs.map(job => {
+    const statusClass = job.status;
+    let primary = '';
+    if (job.status === 'done' && job.ukArea) {
+      const label = job.ukArea === 'Free' ? (job.details.primeAccess || 'Free') : (job.details.where || 'Paid');
+      primary = `<div class="primary ${job.ukArea === 'Free' ? 'free' : 'paid'}">${job.ukArea} — ${escapeHtml(label)}</div>`;
+    } else if (job.status === 'done') {
+      primary = `<div class="primary" style="color:var(--muted)">${escapeHtml(job.stage || 'Done')}</div>`;
+    } else {
+      primary = `<div class="primary" style="color:var(--muted)">${escapeHtml(job.stage || job.status)}</div>`;
+    }
+    const links = [...(job.freeLinks||[]), ...(job.paidLinks||[])]
+      .map(l => `<a href="${l.href}" target="_blank" onclick="event.stopPropagation()">${escapeHtml(l.label)}</a>`)
+      .join('');
+    const views = job.views ? `<span>Views: ${job.views}</span>` : '';
+    const whereShort = job.details.where ? job.details.where.split('.')[0] : '';
+    return `
+      <article class="card" data-id="${job.id}" ondblclick="openModal('${job.id}')">
+        <div class="card-head">
+          <div>
+            <div class="title-line">${escapeHtml(job.title || 'Identifying…')}</div>
+            <div class="url">${escapeHtml(job.url)}</div>
+          </div>
+          <div class="status ${statusClass}">${job.status}</div>
+        </div>
+        <div class="result">
+          ${primary}
+          ${whereShort ? `<div class="where">${escapeHtml(whereShort)}</div>` : ''}
+          <div class="meta">
+            ${job.details.type ? `<span>${escapeHtml(job.details.type)}</span>` : ''}
+            ${job.details.rent ? `<span>Rent ${escapeHtml(job.details.rent)}</span>` : ''}
+            ${job.details.buy ? `<span>Buy ${escapeHtml(job.details.buy)}</span>` : ''}
+            ${job.details.actors ? `<span>Cast: ${escapeHtml(job.details.actors.split(',')[0])}</span>` : ''}
+            ${views}
+          </div>
+          ${job.details.trailer ? `<div class="links"><a href="${job.details.trailer}" target="_blank" onclick="event.stopPropagation()">Trailer</a></div>` : ''}
+          ${links ? `<div class="links">${links}</div>` : ''}
+        </div>
+      </article>
+    `;
+  }).join('') || '<div style="color:var(--muted);text-align:center;padding:2rem">No clips yet. Paste a link or load real films from Notion.</div>';
+}
+
+function openModal(id) {
+  const job = jobs.find(j => j.id === id);
+  if (!job) return;
+  let html = `<h2>${escapeHtml(job.title || 'Clip')}</h2>`;
+  html += `<div class="section"><strong>Source</strong><a href="${job.url}" target="_blank">${escapeHtml(job.url)}</a></div>`;
+  if (job.ukArea) {
+    const color = job.ukArea === 'Free' ? 'var(--free)' : 'var(--paid)';
+    html += `<div class="section"><strong style="color:${color}">${job.ukArea}</strong>`;
+    if (job.details.where) html += `<div>${escapeHtml(job.details.where)}</div>`;
+    if (job.details.primeAccess) html += `<div>Prime: ${escapeHtml(job.details.primeAccess)}</div>`;
+    if (job.details.rent) html += `<div>Rent: ${escapeHtml(job.details.rent)}</div>`;
+    if (job.details.buy) html += `<div>Buy: ${escapeHtml(job.details.buy)}</div>`;
+    html += `</div>`;
+  }
+  if (job.details.actors) html += `<div class="section"><strong>Actors</strong>${escapeHtml(job.details.actors)}</div>`;
+  if (job.details.trailer) html += `<div class="section"><strong>Trailer</strong><a href="${job.details.trailer}" target="_blank">Watch trailer</a></div>`;
+  if (job.details.cinema) html += `<div class="section"><strong>Local cinema</strong>${escapeHtml(job.details.cinema)}</div>`;
+  if (job.details.dayOut) html += `<div class="section"><strong>Day-out</strong>${escapeHtml(job.details.dayOut)}</div>`;
+  if (job.details.otherLinks) html += `<div class="section"><strong>Other UK</strong>${escapeHtml(job.details.otherLinks)}</div>`;
+  if (job.details.primeUrl) html += `<div class="section"><a href="${job.details.primeUrl}" target="_blank">Prime / JustWatch</a></div>`;
+  if (job.details.appleUrl) html += `<div class="section"><a href="${job.details.appleUrl}" target="_blank">Apple TV</a></div>`;
+  if (job.views) html += `<div class="section"><strong>Views</strong>${job.views}</div>`;
+  if (job.details.notes) html += `<div class="section"><strong>Notes</strong>${escapeHtml(job.details.notes)}</div>`;
+  if (job.details.notion) html += `<div class="section"><a href="${job.details.notion}" target="_blank">Open in Notion</a></div>`;
+  modalBody.innerHTML = html;
+  modalBackdrop.classList.add('open');
+}
+
+function closeModal() { modalBackdrop.classList.remove('open'); }
+
+modalClose.addEventListener('click', closeModal);
+modalBackdrop.addEventListener('click', e => { if (e.target === modalBackdrop) closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+function escapeHtml(s) {
+  if (!s) return '';
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&','<':'<','>':'>','"':'"',"'":'&#39;'}[c]));
+}
+
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const val = input.value;
+    input.value = '';
+    addLink(val);
+  }
+});
+input.addEventListener('paste', () => {
+  setTimeout(() => {
+    const val = input.value;
+    if (val.trim()) { input.value = ''; addLink(val); }
+  }, 0);
+});
+loadBtn.addEventListener('click', loadFromNotion);
+
+render();
+</script>
+</body>
+</html>
